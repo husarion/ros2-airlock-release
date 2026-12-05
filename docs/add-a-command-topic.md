@@ -4,7 +4,7 @@ Commands flow against the sensor stream: from the fleet world into the robot wor
 
 ```yaml
 # yaml-language-server: $schema=https://raw.githubusercontent.com/husarion/ros2-airlock-release/main/schema/airlock.schema.json
-schema: 9
+schema: 10
 airlock:
   ipc: { dir: /tmp/airlock, listener: robot }
   worlds:

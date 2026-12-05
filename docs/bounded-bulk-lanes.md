@@ -37,7 +37,7 @@ The cap keeps the newest sample. When a publisher sends faster than the cap allo
 
 ```yaml
 # yaml-language-server: $schema=https://raw.githubusercontent.com/husarion/ros2-airlock-release/main/schema/airlock.schema.json
-schema: 9
+schema: 10
 airlock:
   ipc: { dir: /run/airlock, listener: robot, queue_depth: 2 }
   bulk_max_bytes_per_s: 4194304 # the default, written out: every bulk lane without its own cap

@@ -4,6 +4,10 @@ The copy of record of this policy is `https://github.com/husarion/ros2-airlock-r
 
 This policy covers ros2_airlock: the `husarion/ros2-airlock` Docker images, the `ros-<distro>-ros2-airlock` Debian packages and the static `airlock_api` binaries published on [husarion/ros2-airlock-release](https://github.com/husarion/ros2-airlock-release).
 
+## What the airlock is, and its secured mode
+
+The airlock is a ROS 2 to ROS 2 bridge that carries an allowlisted API between two ROS 2 worlds, deny by default in both directions. Keeping the robot's own world off the network is a property of how a robot is deployed, to which the bridge contributes. From 1.31.0 the fleet-facing half can also run secured, with DDS-Security on Fast DDS and Cyclone DDS or mutual TLS on Zenoh, so that on the fleet side only peers holding a certificate from your CA can reach the robot's API through the airlock. The secured mode is off by default. What it covers and what it leaves to you: [Secure the fleet world](https://github.com/husarion/ros2-airlock-release/blob/main/docs/secure-the-fleet-world.md). A flaw in it, such as a peer admitted without a valid certificate, an observer that can command, or a refusal detail that reaches the fleet side, is a vulnerability: report it as below.
+
 ## Reporting a vulnerability
 
 Email **security@husarion.com**. It is the only report channel: please do not open a public issue, and do not report through GitHub's vulnerability reporting, which is not enabled for these repositories.

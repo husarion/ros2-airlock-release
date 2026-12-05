@@ -98,11 +98,13 @@ dry run of next.yaml:
   [fleet] entry changed topic /chatter (max_hz)
   [fleet] kept      2 lane(s) unchanged
   [fleet] kept      1 service lane(s) unchanged (calls in flight survive)
-offline check: passes (airlock: <merged>/next.yaml is valid (schema 9, epoch bf3eee15107b0fa4, 1 fragments))
+offline check: passes (airlock: <merged>/next.yaml is valid (schema 10, epoch bf3eee15107b0fa4, 1 fragments))
   robot->fleet /chatter: matches 1 name(s) in the ledger now (/chatter)
 ```
 
 Each half runs its own reload planner (`airlock_half --plan`) against the lanes it runs now, so the plan is the one the reload will carry out: lanes added, removed, re-created with the setting that changed, and kept; service lanes the same way, each by its own settings (since 1.24.0 an unchanged service keeps its calls in flight across a reload, and an exact entry that takes over a name a wildcard carries, with the same type and caps, keeps it too); the entries whose outcome is only known at activation (a type mismatch, the shared-memory budget, a type the other half cannot load); a protected lane the change would drop, which the reload refuses; and from engine 1.30.0, per half, how the change is delivered (`delivery: robot sighup, fleet restart`: SIGHUP, a restart of that half, or nothing, by the restart-vs-reload matrix). `-c` names the running config (the default is the one a running half uses). `learn --apply` and `open` show the same plan before they act.
+
+The planner matches the entries of the file the half read to the lanes it holds, so that file must still hash to the half's epoch. Plan a next file before it replaces the live one. Once the live file has been written again (a renderer that writes it in place), `airlock_half --plan` exits 4 and names the remedy: pass `--running <a copy of the file the half read>`, a copy kept before the write. The copy must hash to the half's epoch too; without one no plan can be made until the half runs the new file.
 
 ## `open` and `close`: a lane for the next ten minutes
 
@@ -149,19 +151,19 @@ ros2 airlock init --prove --dir mywall
 
 ```text
 wrote mywall/compose.yaml, mywall/airlock.yaml and mywall/airlock.yaml.d/
-airlock check: passes (airlock: <merged>/airlock.yaml is valid (schema 9, epoch dbbb64d7889d092c))
+airlock check: passes (airlock: <merged>/airlock.yaml is valid (schema 10, epoch dbbb64d7889d092c))
 PROVED: a message published on /airlock_prove in the robot world (rmw_fastrtps_cpp, domain 21) arrived on /robot/airlock_prove in the fleet world (rmw_cyclonedds_cpp, domain 22) after 2.7 s
 ```
 
-Without flags `init` asks three questions: the robot world's RMW and domain, the fleet world's, and which topics to carry out. It writes a `compose.yaml` with both halves in their worlds' environments (and a zenoh router when either world uses rmw_zenoh), an `airlock.yaml` at schema 9 with `include_dir: airlock.yaml.d` and a 64 KiB frame cap (`max_bytes`) on every topic that passes `airlock check`, and the empty include directory. The topic list can also come from `--from-topic-list <file>` (the output of `ros2 topic list -t`) or `--from-ledger <file>` (a running half's ledger). `--prove` runs both halves of the written config itself, on a private IPC directory, with a talker in the robot world and a listener in the fleet world, and prints whether a message crossed. Run it where the airlock is installed (the deb, or inside the image). Then `docker compose up -d` in that directory starts the wall, and `ros2 airlock learn` fills the allowlist once the robot runs.
+Without flags `init` asks three questions: the robot world's RMW and domain, the fleet world's, and which topics to carry out. It writes a `compose.yaml` with both halves in their worlds' environments (and a zenoh router when either world uses rmw_zenoh), an `airlock.yaml` at schema 10 with `include_dir: airlock.yaml.d` and a 64 KiB frame cap (`max_bytes`) on every topic that passes `airlock check`, and the empty include directory. The topic list can also come from `--from-topic-list <file>` (the output of `ros2 topic list -t`) or `--from-ledger <file>` (a running half's ledger). `--prove` runs both halves of the written config itself, on a private IPC directory, with a talker in the robot world and a listener in the fleet world, and prints whether a message crossed. Run it where the airlock is installed (the deb, or inside the image). Then `docker compose up -d` in that directory starts the wall, and `ros2 airlock learn` fills the allowlist once the robot runs.
 
-## `migrate`: bring an older config to schema 9
+## `migrate`: bring an older config to schema 10
 
 ```bash
 ros2 airlock migrate airlock.yaml
 ```
 
-An engine of 1.26.0 or later reads schema 9 only and refuses an older file, naming this command. `migrate` reads any schema from 1 to 8 and writes `airlock.schema9.yaml` beside your file (`--in-place` keeps a `.bak`), prints one line per change and the shared memory the new file reserves, and runs `check` on the result. A schema 8 file only gets its version line changed. From an older file it also writes `class: bulk` and the 4 MiB/s cap on every camera-sized entry, so you can see which lanes are capped. [Move a config to schema 9](move-a-config-to-schema-9.md) lists what it writes and what it leaves to you.
+An engine of 1.31.0 or later reads schema 10 only and refuses an older file, naming this command. `migrate` reads any schema from 1 to 9 and writes `airlock.schema10.yaml` beside your file (`--in-place` keeps a `.bak`), prints one line per change and the shared memory the new file reserves, and runs `check` on the result. A schema 8 or 9 file only gets its version line changed, and `migrate` never writes a `security` key. From an older file it also writes `class: bulk` and the 4 MiB/s cap on every camera-sized entry, so you can see which lanes are capped. [Move a config to schema 10](move-a-config-to-schema-9.md) lists what it writes and what it leaves to you.
 
 ## Run both halves from one command (`worlds.<w>.env`)
 

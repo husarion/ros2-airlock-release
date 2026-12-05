@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/husarion/ros2-airlock-release/main/schema/airlock.schema.json",
-  "title": "ros2_airlock configuration (schema 9)",
-  "description": "SPEC.md §4, schema 9 (docs/2026-10-17-SPEC-1.26.0.md SD2: schema 8 of docs/2026-10-13-SPEC-1.25.0.md Part C, C.5, under a new number; schema 8 was schema 7 of docs/2026-10-02-SPEC-SERVICES-AT-SCALE.md §16 plus the lane classes and byte caps): the ONLY schema an engine >= 1.26.0 reads; a file at schema 1-8 is refused at load and by `airlock check` (exit 2) naming `ros2 airlock migrate`, which rewrites it (schema/MIGRATION.md). Machine-validation contract for husarion-cockpit and editors; `airlock check` additionally enforces the semantic rules: the loop rule, world references, the listener's inbound rules (every entry into it typed, a glob into it listing `types:`, a service or action glob into it setting `max_matches`), and the standing set: every EXACT entry's channels reserved at load, (cap + 24) x (queue_depth + 3) bytes per channel plus a fixed per-channel overhead (`airlock_half --constants`), refused over ipc.shm_budget naming the entries largest first, and the exact entries' lanes (topic 1, service 1, action 5, tf 2-4) refused over airlock.max_lanes. `*` matches within one name segment and a segment that is exactly `**` matches one or more whole segments; a wildcard never matches a hidden segment or a reserved name. Every topic lane has a class, `control`, `normal` or `bulk` (an explicit `class:`; else control for /tf, /tf_static and `protected: true`; bulk for a type in share/ros2_airlock/bulk_types.yaml or <config dir>/bulk_types.d/*.yaml, or an explicit `max_bytes` at or above airlock.bulk_threshold_bytes; else normal); `airlock check --plan` prints each entry's class, reason and effective cap.",
+  "title": "ros2_airlock configuration (schema 10)",
+  "description": "SPEC.md §4, schema 10 (docs/2026-11-14-SPEC-1.30.0.md A1: schema 9 plus the optional worlds.<w>.security assertion; schema 9 was docs/2026-10-17-SPEC-1.26.0.md SD2: schema 8 of docs/2026-10-13-SPEC-1.25.0.md Part C, C.5, under a new number; schema 8 was schema 7 of docs/2026-10-02-SPEC-SERVICES-AT-SCALE.md §16 plus the lane classes and byte caps): the ONLY schema an engine >= 1.31.0 reads; a file at schema 1-9 is refused at load and by `airlock check` (exit 2) naming `ros2 airlock migrate`, which rewrites it (schema/MIGRATION.md). Machine-validation contract for husarion-cockpit and editors; `airlock check` additionally enforces the semantic rules: the loop rule, world references, the listener's inbound rules (every entry into it typed, a glob into it listing `types:`, a service or action glob into it setting `max_matches`), and the standing set: every EXACT entry's channels reserved at load, (cap + 24) x (queue_depth + 3) bytes per channel plus a fixed per-channel overhead (`airlock_half --constants`), refused over ipc.shm_budget naming the entries largest first, and the exact entries' lanes (topic 1, service 1, action 5, tf 2-4) refused over airlock.max_lanes. `*` matches within one name segment and a segment that is exactly `**` matches one or more whole segments; a wildcard never matches a hidden segment or a reserved name. Every topic lane has a class, `control`, `normal` or `bulk` (an explicit `class:`; else control for /tf, /tf_static and `protected: true`; bulk for a type in share/ros2_airlock/bulk_types.yaml or <config dir>/bulk_types.d/*.yaml, or an explicit `max_bytes` at or above airlock.bulk_threshold_bytes; else normal); `airlock check --plan` prints each entry's class, reason and effective cap.",
   "type": "object",
   "required": [
     "schema",
@@ -11,8 +11,8 @@
   "additionalProperties": false,
   "properties": {
     "schema": {
-      "const": 9,
-      "description": "The one schema 1.26.0 reads. A file at 1-8 is refused naming `ros2 airlock migrate <file>`, which rewrites it in one pass (a schema 8 file as a version-line change)."
+      "const": 10,
+      "description": "The one schema 1.31.0 reads. A file at 1-9 is refused naming `ros2 airlock migrate <file>`, which rewrites it in one pass (a schema 8 or 9 file as a version-line change)."
     },
     "airlock": {
       "type": "object",
@@ -163,6 +163,10 @@
               },
               "diagnostics": {
                 "type": "boolean"
+              },
+              "security": {
+                "enum": ["required", "off", "any"],
+                "description": "Schema 10 (1.31.0 A1): this world's security assertion; absent is `any`. `required`: the half refuses to start unless its process runs with enforced security and a valid identity sealed for this world, mechanism and domain (`airlock: refused: security.<id>: ...`, exit 2; `security.not_yet_valid` exits 5). `off`: the half refuses a process that carries security configuration (`security.off_but_configured`). `any`: the half starts either way and reports what it sees in the status's `security` block. Names no keystore, enclave or RMW: the mechanism stays in the process environment (R1). Read at start only: a reload that changes it is refused in place by that world's half and applied by the other."
               },
               "status_dir": {
                 "type": "string",
@@ -569,7 +573,7 @@
                   "object",
                   "null"
                 ],
-                "description": "Schema 2 (M5): presence enables the inbound audit ring for this direction, written by its SOURCE half under forensics.dir (three record classes: allowlisted per-message with sender GID, denied-name discovery events, over-cap drops).",
+                "description": "Schema 2 (M5): presence enables the inbound audit ring for this direction, written by its SOURCE half under its forensics directory. Five record classes (schema/audit_record.schema.json): allowlisted per-message with sender GID, denied-name discovery events and over-cap drops on this direction's topics, and (1.31.0 C2) a `call` or `goal` record for every bridged service call and action goal or cancel that a caller in this direction's `from` world sends through the half, whichever direction's services or actions bridge it. Every record carries IEC 62443-4-2 CR 2.8's category, event id and result; on a secured DDS world a record names the sender's certificate where the half can tell (`subject`, `subject_source`).",
                 "additionalProperties": false,
                 "properties": {
                   "ring_bytes": {

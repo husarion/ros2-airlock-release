@@ -63,6 +63,10 @@ Every half writes `status_<world>.json` in its `ipc.dir` every 5 seconds. This p
 - retired
 ```
 
+`discovery.cross_check.unmatched` (1.31.0) lists the lanes of the last probe whose fresh reader never matched the lane's writer within 5 s. Their delivery was not judged, so they never read `undelivered`; doctor shows them as information (`half.cross_check_unmatched`). A lane is judged only from its reader's match: the reader has matched a publisher, on a lane into the world the probe also sees this half's own writer and has matched every publisher it sees, and on Jazzy and Lyrical this half's writer has matched one reader more than before the probe. Each judged lane then gets a whole 5 s window from that match. In a crowded domain (dozens of participants joining at once) a probe's reader can take longer than 5 s to match, which is normal.
+
+`discovery.duplicate_node` (1.31.0) appears once this half's own node name (`/airlock_<world>`) has stood on more than one row of its world's node list for 30 s: `name`, `rows` (the rows beyond this half's own) and `since_s`. It is information only, with no WARN line, no history entry and no effect on health; doctor lists it as info. Each half's node is named after its world, so it is normal when the airlock pairs of several robots share a world's domain without a namespace: every UGV OS robot's fleet half is `/airlock_fleet`, and on a site whose robots share one fleet domain each fleet half sees the others. On one host it means another pair was started with the same world name, and tools that address a node by name then reach either half. Nothing crosses between the pairs either way. The extra rows count as foreign nodes (`foreign_nodes`), since another robot's half is a real node of the world, and the entry clears after five sweeps in a row without them.
+
 `shm_discovery.state` reports the Fast DDS shared-memory discovery port of the world (`closed` is the world closed to newcomers):
 
 ```yaml
@@ -109,7 +113,7 @@ A non-healthy verdict carries `health.reason`, the first rung that applies in th
 05. `control-plane peer not alive`.
 06. `config epochs diverged`: the halves run different files.
 07. A protected lane refused over its definition: `<n> lane(s) refused (<p> protected): <lane> [<type>] <reason> — <remedy>`.
-08. `participant cannot read its world's discovery data: another ROS 2 release's layout (Humble vs Iron+) — <evidence>`.
+08. `participant cannot read its world's discovery data: another ROS 2 release's layout (Humble vs Iron+) — <evidence>`. From 1.31.0, when the endpoint signature (publishers and no node name) stands while another uid holds a Fast DDS port mutex of this half's own domain (`shm_foreign_owner`), the reason names that instead (code `discovery.foreign_owner`): `participant cannot read its world's discovery data: <n> Fast DDS shared-memory segment(s) and <n> port mutex(es) of uid <uid> this half (uid <uid>) may not write (world.shm_foreign_owner), a world of another uid — <evidence>`.
 09. `participant blind in its world`, extended with `: the world is closed to newcomers (world.closed, its shared-memory discovery port is full)` when that is the cause. From 1.29.1 an `empty` half skips this rung, and a blind half in an `unchecked` window above skips it too while no rung below applies.
 10. The cross-check participant sees what this half does not: `participant deaf to <n> configured source topic(s) a cross-check participant can see (<names>)`, or `<n> lane(s) moving bytes that a cross-check participant receives nothing on (<names>)`.
 11. `graph sweep stalled`.
@@ -145,6 +149,7 @@ Beside `health.reason` the half writes `health.reason_code`, a stable code for t
 - config.epochs_diverged
 - definition.mismatch
 - discovery.foreign_release
+- discovery.foreign_owner
 - discovery.blind
 - discovery.deaf
 - discovery.sweep_stalled
@@ -165,6 +170,7 @@ Beside `health.reason` the half writes `health.reason_code`, a stable code for t
 - discovery.empty_churn
 - world.empty
 - world.empty_passing
+- security.window_passed
 ```
 
 | Code | Verdict | Rung |
@@ -177,6 +183,7 @@ Beside `health.reason` the half writes `health.reason_code`, a stable code for t
 | `config.epochs_diverged` | dysfunctional | 6, `config epochs diverged` |
 | `definition.mismatch` | dysfunctional | 7, a protected lane refused over its definition |
 | `discovery.foreign_release` | dysfunctional | 8, another ROS 2 release's discovery layout |
+| `discovery.foreign_owner` | dysfunctional | 8, the same signature while another uid owns the world's shared memory (`world.shm_foreign_owner`, 1.31.0) |
 | `discovery.blind` | dysfunctional | 9, `participant blind in its world` |
 | `discovery.deaf` | dysfunctional | 10, a cross-check participant sees what this half does not |
 | `discovery.sweep_stalled` | dysfunctional | 11, `graph sweep stalled` |
@@ -197,6 +204,7 @@ Beside `health.reason` the half writes `health.reason_code`, a stable code for t
 | `discovery.empty_churn` | unchecked | only passing nodes seen, waiting for a cross-check that sees nobody |
 | `world.empty` | healthy | `world '<world>' is empty: ...` |
 | `world.empty_passing` | healthy | `world '<world>' is empty apart from passing nodes ...` |
+| `security.window_passed` | the rungs' own | 1.31.0: this half's own certificate or permissions window has passed, and no rung gave a reason (otherwise the sentence follows that rung's reason) |
 
 ## Lanes
 
@@ -298,7 +306,7 @@ From engine 1.30.0 a row that carries `reason` also carries `reason_code`, the s
 - open_failed
 ```
 
-The lane refusal reasons that `type_hash_refused`, a service's `refused_reason`, the glob reports' `skipped[]` and the peer's refusals carry: `hash_missing`, `peer_too_old`, `description_timeout`, `unmappable`, `rules_required`, `convert_denied`, `too_large`, `graph_hash_mismatch`, `unvalidatable`, `server_gone`, `type_changed`, `glob_retired`, `excluded`, `expired`, `shm_budget`, `fd_budget`, `arm_rate`, `wake_capacity`, `exact` (a glob match whose source name an exact entry of the direction carries; the glob row's `exact` counts them, for topic globs from 1.30.1, for service and action globs since 1.24.0), `dest_taken`, `dest_invalid` (1.30.0: a glob match whose mapped name is no valid name, over 255 bytes, or an absolute glob onto the tf pair), `dest_server_exists`, `slots`.
+The lane refusal reasons that `type_hash_refused`, a service's `refused_reason`, the glob reports' `skipped[]` and the peer's refusals carry: `hash_missing`, `peer_too_old`, `description_timeout`, `unmappable`, `rules_required`, `convert_denied`, `too_large`, `graph_hash_mismatch`, `unvalidatable`, `server_gone`, `type_changed`, `glob_retired`, `excluded`, `expired`, `shm_budget`, `fd_budget`, `arm_rate`, `wake_capacity`, `exact` (a glob match whose source name an exact entry of the direction carries; the glob row's `exact` counts them, for topic globs from 1.30.1, for service and action globs since 1.24.0), `dest_taken`, `dest_invalid` (1.30.0: a glob match whose mapped name is no valid name, over 255 bytes, or an absolute glob onto the tf pair), `dest_server_exists`, `slots`, `not_permitted` (1.31.0: on a secured world, a lane the half's signed grant does not cover; refused before its endpoint exists, `degraded` or `dysfunctional` by the protected rule as any refusal, doctor `security.lane_not_permitted`; it carries after render, sign, seal and install and a restart of that half; the other half's row shows the generic refusal).
 
 The tf pipeline (1.30.0, `docs/user/namespace-a-robot.md`). A source half's `/tf` and `/tf_static` rows of a direction that sets `tf.frames` or `tf.frame_max_hz` carry `tf_filter`: `frames` (the listed frames), `frame_max_hz`, `filtered` (transforms the frame filter dropped), `filtered_msgs` (messages filtered to nothing, never sent), `rate_dropped` (transforms the per-frame cap dropped), `unparsed` (messages the filter could not read, dropped), and with `frames` also `forwarded` (the kept frames whose transforms cross, the robot's own names, at most 64) with `forwarded_total`, `map_frames` (frames the parent map holds, at most 1024), `unlearned` (frames refused past that bound, forwarded only when listed) and, 30 s after the lanes first carried, `unseen` (listed frames no transform named; doctor `tf.frame_unseen`). A destination row whose frames the half rewrites (`rewrite: true`) carries `frame_prefix` (the prefix written) and `frames_renamed` (frame names its map changed); with `tf.frame_rename` also `rename_collision` (keys whose new name a frame of the robot already crosses under; doctor `tf.rename_collision`) and, 30 s after the rewritten lanes first carried, `rename_unseen` (keys no frame met; doctor `tf.rename_unseen`). None of them changes the health. The `capabilities` list holds `tf_frames` and `tf_rename` from 1.30.0 on.
 
@@ -760,6 +768,103 @@ The ledger `learn` reads, and the directories the half writes:
 
 `instance` (engine 1.30.0) names this run of the half: its start on the wall clock in nanoseconds, minted once per process. Every reply on the half's host socket carries the same `instance`, so a status file and a reply can be matched, and a new number means the half restarted. Judge a status file's freshness by `ts_ns` and `instance`, not by its mtime.
 
+```yaml
+# status: run
+- running
+- stopped
+```
+
+`run` (engine 1.31.0) and `pid` say whether the run the file describes is still alive. `pid` (since 1.22.0) is the half's process id in its own pid namespace (inside a container that is the container's number, often 1). `run` reads `running` in every periodic write and `stopped` once the half stopped in order (SIGTERM, SIGINT, the supervisor's stop, an exit after its rebuild budget, a secured Cyclone DDS half ending itself before its window ends, a half whose heal thread is stuck): the last write stays, with `run` turned to `stopped`, `security.state` turned from `secured` to `stopped` (a stopped half secures nothing), and `stop_reason` beside it, the id of the reason the half ended itself or null for any other stop. The ids: `security.expired` (exit 2, a secured Cyclone DDS half 5 s before its own window ends) and `recovery.heal_wedged` (engine 1.31.0, exit 1, Fast DDS and Cyclone DDS halves only: the thread that runs the self-check and the rebuilds sat inside one call into the middleware past its bound, 120 s by default and never below 30 s, counted only while the process runs, so a paused or frozen half is not ended by it; the restart is the cure). A half that is killed or aborts runs no code on the way out, so its file keeps `running` and stops changing.
+
+`control.demand_lapsed` (engine 1.31.0) counts the lanes this half stopped carrying because the half on the other side that asked for them is gone. A lane carries only while the other half connected now asks for it: when the control session that asked ends (that half was stopped, crashed or restarted), the half connected next has 10 s to ask again, and with no half connected the same 10 s runs out. The history ring records each one as `demand_lapsed` with `asked_in_session`, `live_session` and `peer` (`alive` or `gone`), and the log says which lane stopped. A count that grows after the other half restarted is normal; a count that grows while both halves run means their control connection broke for more than 10 s. A half that starts deletes its previous run's file first and writes its own about a second after its participant is up, then every 5 s; so after a start that refuses there is a refusal file and no status file, and after a start that fails in another way there is neither.
+
+A reader's rule. A status file describes a live half only when all of these hold:
+
+1. The file exists and `run` is `running`. A file with no `run` field, written by an engine before 1.31.0, is judged by the next rule alone.
+2. `ts_ns` is at most 15 s behind the reader's own CLOCK_MONOTONIC (`time.monotonic_ns()` in Python), read on the same host: the half writes every 5 s, so 15 s is three missed writes. CLOCK_MONOTONIC is the host's clock in every container, so a reader outside the half's container can compare it. Where the reader is on another host, use `monitor.wall_ns` against the wall clock instead and allow for the clocks' offset.
+3. Where the reader shares the half's pid namespace, `pid` is alive.
+
+Otherwise the file is the last word of a run that ended, and the supervisor's unit state and `refusal_<world>.json` say what happened. A status that fails the rule reports nothing about the half now: never print its `security.state` or its health as the half's.
+
+## Security (engine 1.31.0)
+
+Every status carries a `security` block (`docs/2026-11-14-SPEC-1.30.0.md` A4). `assert` is the world's `security` key (`required`, `off`, or `any` when the key is absent). `state` is `secured` (security configured and enforced, the participant created), `unverified` (configured, strategy not `Enforce`: the RMW may have fallen back to an open participant) or `unsecured`; `stopped` only in the last write of a run that stopped in order whose state read `secured` (engine 1.31.0: a stopped half secures nothing). On a secured half `mechanism` (`dds-security`, `zenoh-tls`), `identity_scope` (`participant`, `link`), `vendor` (the RMW every DDS peer of the world must run), `strategy`, `enclave` (the name, never a path), `subject`, `ca_fingerprint` (64 lower-case hex digits, equal to a bundle's `AIRLOCK_CA_FINGERPRINT`), `ca_id` (the CA's owner mark), `cert_not_after` and `permissions_not_after` (RFC 3339 UTC to the second), `crl`, `rendered_at`, `window_passed`, `grant_sha256` (the grant the running participant was created under: a sealed value that differs means restart this half), `router_endpoint` (on a zenoh world, the robot router's endpoint the session dials, `tls/localhost:<port>`; null on DDS), `netns` (this half's network namespace, `net:[<inode>]` from `/proc/self/ns/net`, on every half: doctor connects to `router_endpoint` only from the same namespace and otherwise prints `security.router_not_judged`), `subjects_known`, `peers_earliest_not_after` and `peers_expiring_soon` (enrolled peers ending within 14 days, re-read from `subjects.json` on SIGHUP). They are null on an unsecured half and wherever no airlock manifest supplies them. `failed` lists the start-refusal ids this half's last judgement failed: findings under `any`, and under `required` only after a suppressed rebuild or a passed window. `capabilities` holds `security`. `/metrics` carries `airlock_security_state` (0 unsecured, 1 unverified, 2 secured) and the two windows' ends.
+
+```yaml
+# status: discovery.rebuild_suppressed_by
+- cross_check
+- security
+```
+
+```yaml
+# status: security.assert
+- required
+- "off"
+- any
+```
+
+```yaml
+# status: security.state
+- secured
+- unverified
+- unsecured
+- stopped
+```
+
+```yaml
+# status: security.mechanism
+- dds-security
+- zenoh-tls
+- null
+```
+
+```yaml
+# status: security.identity_scope
+- participant
+- link
+- null
+```
+
+A secured world that reads `empty` adds a second sentence to `health.reason`: peers without a certificate from the CA, on another DDS vendor, or enrolled before the CA was re-created are invisible there. When a running half's own window passes it keeps its participant and its lanes, stops the cross-check probe and the rebuild ladder (`discovery.rebuild_suppressed_by: security`), adds a sentence to `health.reason` (code `security.window_passed` when nothing else is wrong), and its next start refuses with `security.expired`. A secured Cyclone DDS half does not reach that state: it stops itself 5 s before its window ends, its last status `run: stopped` with `stop_reason` `security.expired`, the refusal file `security.expired` and exit 2, because Cyclone DDS would otherwise abort it at that moment. A reload that changes a world's `security` is refused in place by that world's own half (`reload refused: reload.security_start_only: ...`, and `last_reload_refusal` `{id, text, t}` in its status) and applied by the other half: restart that half and SIGHUP the other.
+
+## The inbound audit ring (engine 1.31.0)
+
+A direction with an `audit:` block has an audit ring, `audit_<from>-to-<to>.jsonl` (and its older half `.jsonl.1`, the two together within `ring_bytes`), written by the half of the direction's `from` world into its forensics directory. One JSON object per line; the format and the event ids are `schema/audit_record.schema.json`. The ring holds five record classes (`c`):
+
+- `allowed`: a message the half admitted on an allowlisted topic, with the `topic`, the sender's `gid` and its `bytes`.
+- `denied_discovery`: a publisher on a name the allowlist does not carry, once per endpoint, with its `topic`, `type`, `node` and `gid`.
+- `overcap`: messages dropped over a size or rate cap, at most once a second per topic and cap, with the `cap` and the cumulative `count`.
+- `call`: a request of a bridged service that a caller in this half's world sent, with the `service` as the caller named it, its `type` and the caller's `gid`.
+- `goal`: a send-goal request (`op: send`) or a cancel request (`op: cancel`) of a bridged action that a client in this half's world sent, with the `action`, its `type`, the `gid` and the `goal_id`. A result request and feedback write nothing.
+
+`call` and `goal` records are written by the half of the caller's world, so they need the `audit:` block of the direction whose `from` is the caller's world, whichever direction bridges the service or the action. On a robot whose fleet-callable services sit under robot to fleet and whose `audit:` block is on fleet to robot (the UGV OS layout), the fleet half records every fleet caller's call and goal in `audit_fleet-to-robot.jsonl`. A call or a goal sent through the host socket is not in the ring: it is a line of `api_<world>.jsonl` (`kind: call`, `kind: action`), with the caller's uid, pid and request id. The ring answers "what did a peer on the network send through the airlock", the api file "what did a program on this computer ask the half to do".
+
+Every record carries the six fields IEC 62443-4-2 CR 2.8 asks for: the time `t` (wall clock, nanoseconds), the type `c`, the source (`gid`, with `subject` and `subject_source` where the half can name the sender; an `overcap` record counts drops from every sender of a topic, so its source is the half itself, `src: airlock_<world>`), the category `cat`, the event id `ev` and the result `res` (`allowed`, `refused`, or `unknown` for the one case below). The categories in use are `access_control` (an endpoint the allowlist refused), `request_errors` (a message, call or goal the half refused for its own bounds) and `control_system_events` (a message, call or goal the half admitted and forwarded). `backup_and_restore`, `configuration_changes` and `audit_log_events` are reserved: no record uses them yet. These fields are on the inbound ring only; the api file, the history ring and the violation ring keep their own shape.
+
+| `ev` | `c` | `res` | what happened |
+| -- | -- | -- | -- |
+| `topic.allowed` | allowed | allowed | the message was admitted and forwarded |
+| `topic.denied_discovery` | denied_discovery | refused | a publisher on a denied name was seen |
+| `topic.overcap.size`, `topic.overcap.rate` | overcap | refused | messages over `max_bytes`, or over `max_hz`, were dropped |
+| `call.forwarded` | call | allowed | the request crossed to the server (the server's own answer, an error included, is not recorded) |
+| `goal.send`, `goal.cancel` | goal | allowed | the goal or the cancel crossed to the action server |
+| `call.refused.torn_down`, `goal.refused.torn_down` | call, goal | refused | the service was torn down (a reload, a stop) before the request crossed |
+| `call.refused.definition`, `goal.refused.definition` | call, goal | refused | the two halves hold definitions that were refused |
+| `call.refused.matching`, `goal.refused.matching` | call, goal | refused | the definitions were still being matched |
+| `call.refused.serialize`, `goal.refused.serialize` | call, goal | refused | serializing or converting the request failed, or memory ran out |
+| `call.refused.oversize`, `goal.refused.oversize` | call, goal | refused | the request was over `max_request_bytes` (an action's send-goal request: over 65536 bytes) |
+| `call.refused.busy`, `goal.refused.busy` | call, goal | refused | `max_inflight` calls were already in flight |
+| `call.refused.arm`, `goal.refused.arm` | call, goal | refused | the lane's channels could not be opened for it, or it expired before they were |
+| `call.unknown`, `goal.unknown` | call, goal | unknown | the half failed while taking the request and told the caller it cannot say whether it crossed |
+
+Every refused call or goal was answered by the half itself and did not reach the robot. A forwarded one may have been executed.
+
+On a secured DDS fleet world a record can name the sender's certificate, in `subject` (the enrolled peer's subject, for example `CN=/airlock/peers/operator/op1`) and `subject_source` (`guid`). That needs `ROS_SECURITY_ENABLE=true`, strategy `Enforce`, a governance that `seal` found to admit no unauthenticated participant, to enforce join access control and to protect RTPS messages for the world's domain, and a start whose security judgement found nothing wrong (see the `security` block above). The rule is that a record never names the wrong peer: where the half cannot be sure, neither field is written. A record is named only when its GID is the sender's own authenticated GUID and begins with the GUID prefix of a peer listed in the enclave's `subjects.json`. That holds for a message on Fast DDS (its writer's GUID) and for a denied endpoint on either vendor (the GUID discovery reported). A message on Cyclone DDS never carries a subject: its GID is a per-process handle, and no reading of the graph can tell which writer sent a sample. A call or a goal never carries a subject on either vendor, since its request header's GUID is the caller's own claim. A record of an unsecured, a Permissive or a Zenoh world never carries either field. Every record of a ring whose half names senders carries `subject_rule` (`guid` on Fast DDS, `denied_only` on Cyclone DDS), even when it names nobody. The prefix is a lookup key into your own `subjects.json`, not a proof on its own (the handshake is), and every process that runs with one enclave shares its subject: the field names a certificate, not a person. A peer enrolled while the half runs is named from the half's next SIGHUP, which re-reads `subjects.json`. `ros2 airlock security resolve <ring> --subjects <subjects.json>` fills `subject` into a new file, `<ring stem>.resolved.jsonl`, and never rewrites the ring. It fills only records that carry `subject_rule`, so nothing an unsecured run wrote is ever named. Within those it fills Fast DDS messages and denied endpoints whose GID is a GUID, never a call, a goal or a Cyclone message.
+
+A reload that changes a direction's `ring_bytes` or forensics directory replaces its ring: the half closes the old ring once calls point at the new one, and a call or goal still on its way to the old ring is written to the new one. The old ring writes nothing after it is closed.
+
+On UGV OS the audit ring lives in memory and ends at a reboot, and the support bundle does not collect it: copy the ring off the robot while it runs if you need to keep it.
+
 ## When a half refuses to start (engine 1.30.0)
 
 A half that refuses to start on its host exits 2 and prints one line on stderr, `airlock: refused: <id>: <text>`, where `<text>` is the wording of 1.29.1 and `<id>` is stable:
@@ -774,6 +879,9 @@ A half that refuses to start on its host exits 2 and prints one line on stderr, 
 | `transport.foreign_owner` | iceoryx2 files of another uid sit under `ipc.dir` (printed beside the FATAL log line) |
 | `iox2.pin_leftover` | iceoryx2 files of another engine release sit under `ipc.dir` while a half of the instance may be alive (printed beside the FATAL log line) |
 | `iox2.registry` | the iceoryx2 node registry on this host is broken and this half may not, or could not, repair it (printed beside the FATAL log line) |
+| `ipc.dir_in_use` | (1.31.0) a live half holds this `ipc.dir` directory: a half of this same world (`half_<world>.lock` held; the text names its pid, uid, host, world and start time, the start time telling apart two holders that are pid 1 in their containers), a half of a world that is not this pair's (another pair in the directory), or, for the listener, a live control-plane listener (`control.lock` held, or a listener on `control.sock` that holds no lock, named by its pid and uid, or by its uid alone when it runs in another pid namespace). One directory is one pair's: give each pair its own `ipc.dir`. A dead half's lock never refuses (the kernel drops it with its holder), and a holder still exiting gets 5 s to let go, so a restart is never refused. Only another holder refuses: a lock the half cannot take for any other reason (a file system without flock, for one) is logged as a WARN and the half starts. For a second half of this same world no refusal file is written, since the running half owns that directory's files for the world. `airlock doctor` names it as `ipc.dir_in_use` from a live lock of a world its config does not name, and from a half's refusal file |
+
+From engine 1.31.0 a world's `security` assertion adds the ids of the secured mode (`docs/2026-11-14-SPEC-1.30.0.md` §3 U4), judged before the half's `rclcpp::init` in this order, the first failure printed: `security.rmw_unsupported` (`required` on an RMW with no secured mode), `security.required_unsecured` (no `ROS_SECURITY_ENABLE=true`, keystore or enclave override; on zenoh no `ZENOH_SESSION_CONFIG_URI`), `security.required_permissive` (the strategy is not `Enforce`), `security.enclave_missing`, `security.enclave_location` (the enclave lies under the config's directory tree, `ipc.dir`, `forensics.dir`, a status or forensics directory or `/etc/husarion`), `security.enclave_permissions` (the private key is another uid's or has group or other bits), `security.ca_key_present` (another private key in the keystore), `security.manifest_missing`, `security.manifest_invalid`, `security.manifest_mismatch` (a file changed since `seal`), `security.domain_mismatch`, `security.not_yet_valid` (exit **5**, the one a clock sync cures), `security.expired`, `security.rmw_refused` (the RMW refused the secured participant, beside the FATAL line) and, on an `off` world, `security.off_but_configured`. Every other one exits 2. `airlock_half --check --security --world <w> -c <file>`, run in the half's environment (its uid, its environment file, its mounts with the keystore read-only), judges the same without starting and lists every failed id in `refusals[]` of `--format json`, in that order, with exit 2. An `any` world never refuses by its own judgement.
 
 Before it exits, the half writes `refusal_<world>.json` into its status directory (its world's `status_dir`, else `ipc.dir`), whole and by rename ([schema](https://raw.githubusercontent.com/husarion/ros2-airlock-release/main/schema/refusal.schema.json)):
 

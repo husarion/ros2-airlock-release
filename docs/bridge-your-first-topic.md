@@ -4,7 +4,7 @@ Write one file, start two processes, and a topic crosses from an isolated world 
 
 ```yaml
 # yaml-language-server: $schema=https://raw.githubusercontent.com/husarion/ros2-airlock-release/main/schema/airlock.schema.json
-schema: 9
+schema: 10
 airlock:
   ipc: { dir: /tmp/airlock, listener: robot }
   worlds:

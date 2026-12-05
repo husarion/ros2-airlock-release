@@ -24,7 +24,7 @@ The file of [bounded bulk lanes](bounded-bulk-lanes.md), planned; the notes are 
 {
   "schema": 1,
   "engine_version": "1.27.1",
-  "config_schema": 9,
+  "config_schema": 10,
   "file": "airlock.yaml",
   "verdict": "ok",
   "fragments": [],
@@ -161,7 +161,11 @@ The file of [bounded bulk lanes](bounded-bulk-lanes.md), planned; the notes are 
 | `fragments` | array | The include directory's fragments by name, in reading order. |
 | `errors` | array | What refuses the file, one finding each. |
 | `warnings` | array | The loader's and the check's warnings. |
-| `notes` | array | Informational findings: the standing set, each glob's cost, standing bulk lanes. They never change the exit code. |
+| `notes` | array | Informational findings: the standing set, each glob's cost, standing bulk lanes, a deliberate setting such as `recovery.exit_after_rebuilds` (a note since 1.31.0, a warning before). They never change the exit code. |
+| `refusals` | array | With `--security --world <w>` only (1.31.0): every security refusal id this process's judgement fails, in their evaluation order, each `{id, text}`; each text is also in `errors`, and the exit code is 2. |
+| `refusals[].id` | string | The refusal's stable id, `security.<name>`; key on it, never on the text. |
+| `refusals[].text` | string | The refusal's sentence, as the start line prints it after the id. |
+| `not_permitted` | array | With `--grant <grant.json>` only (1.31.0): the lanes of the file the sealed grant of the secured world does not cover. |
 | `bulk` | object | The bulk settings as the file resolves them. |
 | `bulk.max_bytes_per_s` | integer | `airlock.bulk_max_bytes_per_s`, the cap of a bulk lane without its own. |
 | `bulk.threshold_bytes` | integer | `airlock.bulk_threshold_bytes`. |

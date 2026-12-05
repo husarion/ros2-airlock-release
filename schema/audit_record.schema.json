@@ -1,0 +1,542 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/husarion/ros2-airlock-release/main/schema/audit_record.schema.json",
+  "title": "airlock inbound audit ring record (1.31.0)",
+  "description": "One line of the inbound audit ring audit_<from>-to-<to>.jsonl (and its rotated half .jsonl.1), written by the half of an audited direction's `from` world into its forensics directory (docs/2026-11-14-SPEC-1.30.0.md §2.3 C1 to C3). Five record classes (`c`): `allowed` (an admitted message on an allowlisted topic), `denied_discovery` (a publisher endpoint on a denied name, once per endpoint), `overcap` (drops over a size or rate cap, sampled at most once a second per topic and cap, with the cumulative count), and, since 1.31.0, `call` and `goal`: one record per request of a bridged service, and per send-goal and cancel request of a bridged action, that the half took from a caller in its own world (a result request and feedback write nothing; a call or goal sent through the host socket is the api file's and writes none). Every record carries IEC 62443-4-2 CR 2.8's six fields: the timestamp `t`, the type `c`, the source (`gid`, with `subject` and `subject_source` where the half can name the sender's certificate; an `overcap` record, which has no single sender, names the half itself in `src`), the category `cat`, the event id `ev` and the result `res`. Categories in use: access_control (an endpoint the allowlist refused), request_errors (a sample, call or goal the half refused for its own bounds), control_system_events (a sample, call or goal the half admitted and forwarded); reserved, written by no 1.31.0 record: backup_and_restore, configuration_changes, audit_log_events. `subject` and `subject_source` appear only on a secured DDS world (ROS_SECURITY_ENABLE=true, strategy Enforce, a governance the seal found to admit no unauthenticated participant, to enforce join access control and to protect RTPS messages, and a security judgement that failed nothing), and only where the record's GID is the sender's authenticated GUID: a Fast DDS message (its writer's GUID) and a denied endpoint on either vendor (the graph's GUID), named by `guid` when that GUID begins with an enrolled peer's prefix from subjects.json. A call or a goal never names a subject (the request header's GUID is the sender's own claim), nor does a Cyclone message (its GID is a per-process handle). When in doubt a record names nobody. The prefix is a lookup key into the deployment's own subject list and every process of one enclave shares its subject: it names a certificate, not a person. A reader ignores a field it does not know; new fields are additive.",
+  "$defs": {
+    "event_ids": {
+      "description": "Every event id a 1.31.0 record can carry, in C3's order. `call.forwarded`, `goal.send` and `goal.cancel` mean the request was admitted and forwarded (a refusal by the server itself is the server's answer and keeps this id); every `*.refused.*` id means the half answered the request itself and it did NOT cross: torn_down (the service was torn down before or while forwarding), definition (a refused definition, D26), matching (the definitions are still being matched), serialize (serialization or conversion failed, or memory ran out converting), oversize (over max_request_bytes, or an action's 65536-byte send-goal cap), busy (over max_inflight), arm (the lane's channels were not opened for it: an arm refused or failed, a loan that failed, a call that expired before it was committed, the serving side's arm refusal). `call.unknown` and `goal.unknown` (`res: unknown`): the half failed while taking the request and told the caller that whether it crossed is unknown.",
+      "enum": [
+        "topic.allowed",
+        "topic.denied_discovery",
+        "topic.overcap.size",
+        "topic.overcap.rate",
+        "call.forwarded",
+        "call.refused.torn_down",
+        "call.refused.definition",
+        "call.refused.matching",
+        "call.refused.serialize",
+        "call.refused.oversize",
+        "call.refused.busy",
+        "call.refused.arm",
+        "call.unknown",
+        "goal.send",
+        "goal.cancel",
+        "goal.refused.torn_down",
+        "goal.refused.definition",
+        "goal.refused.matching",
+        "goal.refused.serialize",
+        "goal.refused.oversize",
+        "goal.refused.busy",
+        "goal.refused.arm",
+        "goal.unknown"
+      ]
+    },
+    "t": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Wall clock, nanoseconds since the Unix epoch, when the half took the sample or request (an `overcap` or `denied_discovery` record: when it recorded it)."
+    },
+    "gid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]*$",
+      "description": "The sender's GID as the RMW hands it, lower-case hex: a sample's publisher GID (Fast DDS: the writer's GUID; Cyclone: a per-process writer handle, not the GUID), a denied endpoint's graph GUID, a request header's writer GUID (Fast DDS: the client's reply reader, its participant's prefix; Cyclone: an opaque 16 bytes). 32 or 48 digits."
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The enrolled peer's certificate subject (subjects.json `subject`, e.g. `CN=/airlock/peers/operator/op1`)."
+    },
+    "subject_source": {
+      "const": "guid",
+      "description": "How the subject was found: `guid`, the record's GID begins with an enrolled peer's GUID prefix and that GID is the sender's authenticated GUID (a Fast DDS message's writer, a denied endpoint's graph GUID on either vendor)."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "subject_pair": {
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "subject"
+            ]
+          },
+          "then": {
+            "required": [
+              "subject_source"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "subject_source"
+            ]
+          },
+          "then": {
+            "required": [
+              "subject"
+            ]
+          }
+        }
+      ]
+    },
+    "allowed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "c",
+        "topic",
+        "gid",
+        "bytes",
+        "cat",
+        "ev",
+        "res"
+      ],
+      "allOf": [
+        {
+          "$ref": "#/$defs/subject_pair"
+        }
+      ],
+      "properties": {
+        "t": {
+          "$ref": "#/$defs/t"
+        },
+        "c": {
+          "const": "allowed"
+        },
+        "topic": {
+          "$ref": "#/$defs/name",
+          "description": "The topic in the source world."
+        },
+        "gid": {
+          "$ref": "#/$defs/gid"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The serialized message's size."
+        },
+        "subject": {
+          "$ref": "#/$defs/subject"
+        },
+        "subject_source": {
+          "$ref": "#/$defs/subject_source"
+        },
+        "cat": {
+          "const": "control_system_events"
+        },
+        "ev": {
+          "const": "topic.allowed"
+        },
+        "res": {
+          "const": "allowed"
+        },
+        "subject_rule": {
+          "$ref": "#/$defs/subject_rule"
+        }
+      }
+    },
+    "denied_discovery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "c",
+        "topic",
+        "type",
+        "node",
+        "gid",
+        "cat",
+        "ev",
+        "res"
+      ],
+      "allOf": [
+        {
+          "$ref": "#/$defs/subject_pair"
+        }
+      ],
+      "properties": {
+        "t": {
+          "$ref": "#/$defs/t"
+        },
+        "c": {
+          "const": "denied_discovery"
+        },
+        "topic": {
+          "$ref": "#/$defs/name"
+        },
+        "type": {
+          "type": "string"
+        },
+        "node": {
+          "type": "string"
+        },
+        "gid": {
+          "$ref": "#/$defs/gid"
+        },
+        "subject": {
+          "$ref": "#/$defs/subject"
+        },
+        "subject_source": {
+          "const": "guid"
+        },
+        "cat": {
+          "const": "access_control"
+        },
+        "ev": {
+          "const": "topic.denied_discovery"
+        },
+        "res": {
+          "const": "refused"
+        },
+        "subject_rule": {
+          "$ref": "#/$defs/subject_rule"
+        }
+      }
+    },
+    "overcap": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "c",
+        "topic",
+        "cap",
+        "count",
+        "src",
+        "cat",
+        "ev",
+        "res"
+      ],
+      "properties": {
+        "t": {
+          "$ref": "#/$defs/t"
+        },
+        "c": {
+          "const": "overcap"
+        },
+        "topic": {
+          "$ref": "#/$defs/name"
+        },
+        "cap": {
+          "enum": [
+            "size",
+            "rate"
+          ]
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The cumulative drops over this cap since the lane was created."
+        },
+        "src": {
+          "type": "string",
+          "pattern": "^airlock_",
+          "description": "The half's node name (`airlock_<world>`): the software process that recorded the aggregate."
+        },
+        "cat": {
+          "const": "request_errors"
+        },
+        "ev": {
+          "enum": [
+            "topic.overcap.size",
+            "topic.overcap.rate"
+          ]
+        },
+        "res": {
+          "const": "refused"
+        },
+        "subject_rule": {
+          "$ref": "#/$defs/subject_rule"
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "cap": {
+              "const": "size"
+            },
+            "ev": {
+              "const": "topic.overcap.size"
+            }
+          }
+        },
+        {
+          "properties": {
+            "cap": {
+              "const": "rate"
+            },
+            "ev": {
+              "const": "topic.overcap.rate"
+            }
+          }
+        }
+      ]
+    },
+    "call": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "c",
+        "service",
+        "type",
+        "gid",
+        "cat",
+        "ev",
+        "res"
+      ],
+      "properties": {
+        "t": {
+          "$ref": "#/$defs/t"
+        },
+        "c": {
+          "const": "call"
+        },
+        "service": {
+          "$ref": "#/$defs/name",
+          "description": "The service as the caller named it in this half's world."
+        },
+        "type": {
+          "type": "string"
+        },
+        "gid": {
+          "$ref": "#/$defs/gid"
+        },
+        "cat": {
+          "enum": [
+            "control_system_events",
+            "request_errors"
+          ]
+        },
+        "ev": {
+          "enum": [
+            "call.forwarded",
+            "call.refused.torn_down",
+            "call.refused.definition",
+            "call.refused.matching",
+            "call.refused.serialize",
+            "call.refused.oversize",
+            "call.refused.busy",
+            "call.refused.arm",
+            "call.unknown"
+          ]
+        },
+        "res": {
+          "enum": [
+            "allowed",
+            "refused",
+            "unknown"
+          ]
+        },
+        "subject_rule": {
+          "$ref": "#/$defs/subject_rule"
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "ev": {
+              "const": "call.forwarded"
+            },
+            "cat": {
+              "const": "control_system_events"
+            },
+            "res": {
+              "const": "allowed"
+            }
+          }
+        },
+        {
+          "properties": {
+            "ev": {
+              "pattern": "^call\\.refused\\."
+            },
+            "cat": {
+              "const": "request_errors"
+            },
+            "res": {
+              "const": "refused"
+            }
+          }
+        },
+        {
+          "properties": {
+            "ev": {
+              "const": "call.unknown"
+            },
+            "cat": {
+              "const": "request_errors"
+            },
+            "res": {
+              "const": "unknown"
+            }
+          }
+        }
+      ]
+    },
+    "goal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "c",
+        "action",
+        "type",
+        "gid",
+        "goal_id",
+        "op",
+        "cat",
+        "ev",
+        "res"
+      ],
+      "properties": {
+        "t": {
+          "$ref": "#/$defs/t"
+        },
+        "c": {
+          "const": "goal"
+        },
+        "action": {
+          "$ref": "#/$defs/name",
+          "description": "The action as the caller named it in this half's world."
+        },
+        "type": {
+          "type": "string"
+        },
+        "gid": {
+          "$ref": "#/$defs/gid"
+        },
+        "goal_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$",
+          "description": "The goal's UUID from the request (a cancel of all goals: zeros)."
+        },
+        "op": {
+          "enum": [
+            "send",
+            "cancel"
+          ]
+        },
+        "cat": {
+          "enum": [
+            "control_system_events",
+            "request_errors"
+          ]
+        },
+        "ev": {
+          "enum": [
+            "goal.send",
+            "goal.cancel",
+            "goal.refused.torn_down",
+            "goal.refused.definition",
+            "goal.refused.matching",
+            "goal.refused.serialize",
+            "goal.refused.oversize",
+            "goal.refused.busy",
+            "goal.refused.arm",
+            "goal.unknown"
+          ]
+        },
+        "res": {
+          "enum": [
+            "allowed",
+            "refused",
+            "unknown"
+          ]
+        },
+        "subject_rule": {
+          "$ref": "#/$defs/subject_rule"
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "op": {
+              "const": "send"
+            },
+            "ev": {
+              "const": "goal.send"
+            },
+            "cat": {
+              "const": "control_system_events"
+            },
+            "res": {
+              "const": "allowed"
+            }
+          }
+        },
+        {
+          "properties": {
+            "op": {
+              "const": "cancel"
+            },
+            "ev": {
+              "const": "goal.cancel"
+            },
+            "cat": {
+              "const": "control_system_events"
+            },
+            "res": {
+              "const": "allowed"
+            }
+          }
+        },
+        {
+          "properties": {
+            "ev": {
+              "pattern": "^goal\\.refused\\."
+            },
+            "cat": {
+              "const": "request_errors"
+            },
+            "res": {
+              "const": "refused"
+            }
+          }
+        },
+        {
+          "properties": {
+            "ev": {
+              "const": "goal.unknown"
+            },
+            "cat": {
+              "const": "request_errors"
+            },
+            "res": {
+              "const": "unknown"
+            }
+          }
+        }
+      ]
+    },
+    "subject_rule": {
+      "enum": [
+        "guid",
+        "denied_only"
+      ],
+      "description": "C18: present on every record of a ring whose half names senders (a secured DDS world under Enforce, a governance seal found authenticating, a judgement that failed nothing): `guid` on Fast DDS (messages and denied endpoints), `denied_only` on Cyclone (denied endpoints only). `ros2 airlock security resolve` fills only records that carry it, so no record an unsecured run wrote is ever named. Absent otherwise."
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/allowed"
+    },
+    {
+      "$ref": "#/$defs/denied_discovery"
+    },
+    {
+      "$ref": "#/$defs/overcap"
+    },
+    {
+      "$ref": "#/$defs/call"
+    },
+    {
+      "$ref": "#/$defs/goal"
+    }
+  ]
+}

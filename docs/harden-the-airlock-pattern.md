@@ -1,10 +1,10 @@
 # Harden — the airlock pattern
 
-The airlock pattern is the production profile this project exists for: the robot's full API readable, a tiny enumerated command surface writable, everything else nonexistent, and evidence kept at the boundary. This is the whole shape, schema 9:
+The airlock pattern is the production profile this project exists for: the robot's full API readable, a tiny enumerated command surface writable, everything else nonexistent, and evidence kept at the boundary. This is the whole shape, schema 10:
 
 ```yaml
 # yaml-language-server: $schema=https://raw.githubusercontent.com/husarion/ros2-airlock-release/main/schema/airlock.schema.json
-schema: 9
+schema: 10
 airlock:
   ipc: { dir: /run/airlock, listener: robot, queue_depth: 2, shm_budget: 268435456 }
   forensics: { dir: /var/lib/airlock, bag_max_bytes: 268435456, bag_split_bytes: 67108864 }
@@ -85,7 +85,15 @@ The pattern treats the fleet-side half as sacrificial, so the robot-side half do
 
 **Where to look.** `airlock doctor` prints `peer.violations` with the kinds, `peer.backoff` with the seconds left, `peer.cred` when the other half runs as a different uid (a refused connection), `peer.proto_minor` when it speaks an older protocol and `lane.inbound_invalid` for the dropped frames. The status file carries them under `peer` (`violations`, `session_ends`, `session_refusals`, `backoff_s`, `cred`), `/metrics` as `airlock_peer_violations_total{kind}`, and the robot half keeps the last 256 records in `violations_robot.jsonl` in the forensics directory, where a data flood that rotates the black box cannot evict them. None of these need a restart of the robot half: fix or restart the fleet-side half.
 
-**What it does not cover.** Both halves share one shared-memory root and one uid. A half that corrupts the shared-memory transport's own bookkeeping, rather than the messages in it, can still crash the robot-side half; the separate containers and the supervisor's independent restart are the containment there. And a well-behaved fleet-side half still has full authority over every lane and service you allowed, within their caps: the airlock bounds what may cross, it does not decide who may send it.
+**What it does not cover.** Both halves share one shared-memory root and one uid. A half that corrupts the shared-memory transport's own bookkeeping, rather than the messages in it, can still crash the robot-side half; the separate containers and the supervisor's independent restart are the containment there. And a well-behaved fleet-side half still has full authority over every lane and service you allowed, within their caps: the airlock bounds what may cross, it does not decide who may send it. On an unsecured fleet world anyone who can reach the fleet domain may use what the allowlist exposes; the secured mode below narrows that to enrolled peers.
+
+## The secured mode
+
+From engine 1.31.0 the fleet-facing half can run secured: DDS-Security through SROS2 enclaves on Fast DDS and Cyclone DDS, or mutual TLS at a router on the robot on Zenoh. Add `security: required` to the fleet world and `security: "off"` to the robot world, and the fleet half refuses to start unless its world is secured; peers without a certificate from the robot's CA see and command nothing, observers read, operators also command, and traffic to enrolled peers is encrypted. The robot world, the robot half and the hop between the halves do not change. What it covers and what it leaves to you, the keys, renewal, the on-site check and decommissioning: [Secure the fleet world](secure-the-fleet-world.md).
+
+**What it costs.** These are the figures of the measurement before the build (M0 and M0b), on lynx-165f (a Raspberry Pi 4, airlock 1.29.0 secured by environment under sros2's default governance, Cyclone DDS on the fleet side, one enrolled subscriber reading nine telemetry topics at about 300 messages a second): the fleet half's CPU rose from 9.4 % to 14.1 % of one core; with no fleet peer it stayed at 1.3 %, and five enrolled peers present without a subscription read 1.6 %. The robot half moved from 32.4 % to 33.9 % with the subscriber, inside the driver's own spread. One-way `/tf` latency read 3.5 ms at the median and 7.9 ms at p99 unsecured, 4.4 ms and 8.9 ms secured. Encryption costs per message and per byte, so a lane that carries many or large messages (a camera, a point cloud) costs more; no bulk lane has been measured secured yet.
+
+**Failed authentication attempts.** The airlock does not see them, so it neither limits nor records them. Read from the middleware's own documentation and source: Fast DDS (the Jazzy line, 2.14) forgets a remote participant whose identity validation failed and validates it again at its next discovery announcement, with no failure counter and no limit per source; its only bound is the participant allocation limit. Cyclone DDS (0.10) runs each handshake with a 1 s resend and a 100 s overall timeout, compiled in, with no retry counter and no rate limit; a new participant from the same source starts a new handshake. The Zenoh router closes a link whose TLS handshake fails mutual authentication, and bounds links globally (60 s to accept, 10 000 pending, 10 000 sessions in rmw_zenoh's shipped router configuration), not per source. The robot image brings no host packet filter; limit who can reach the fleet domain with network controls you add (a router rule, a VLAN, a VPN).
 
 ## The deployment is half the pattern
 

@@ -69,7 +69,7 @@ The engine can run the destination pumps of `control` topic lanes at SCHED_FIFO,
 
 ```yaml
 # yaml-language-server: $schema=https://raw.githubusercontent.com/husarion/ros2-airlock-release/main/schema/airlock.schema.json
-schema: 9
+schema: 10
 airlock:
   ipc: { dir: /run/airlock, listener: robot, queue_depth: 2 }
   rt: { pump_fifo_priority: 5 } # pump_batch: 8 and max_frame_bytes: 65536 are the defaults

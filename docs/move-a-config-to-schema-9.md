@@ -1,10 +1,12 @@
-# Move a config to schema 9
+# Move a config to schema 10
 
-From engine 1.26.0 the airlock reads one schema, 9. A file at schema 1 to 8 is refused when a half starts and by `airlock check`, with exit code 2 and the command that rewrites it:
+From engine 1.31.0 the airlock reads one schema, 10 (1.26.0 to 1.30.x read 9). A file at schema 1 to 9 is refused when a half starts and by `airlock check`, with exit code 2 and the command that rewrites it:
 
 ```text
-airlock: config invalid: airlock.yaml: schema 8 is no longer accepted (9 only since 1.26.0): run 'ros2 airlock migrate airlock.yaml' (schema/MIGRATION.md)
+airlock: config invalid: airlock.yaml: schema 9 is no longer accepted (10 only since 1.31.0): run 'ros2 airlock migrate airlock.yaml' (schema/MIGRATION.md)
 ```
+
+Schema 10 adds one optional key per world, `security: required | off | any`, which says whether that world's half must run secured. A file without it means `any`, which is what every file meant before, so moving a schema 9 file to 10 changes its version line and nothing else. `migrate` never writes a `security` key; add one when you mean it (`off` on the robot world keeps a stray `ROS_SECURITY_*` variable from making the robot half blind, and `required` on a secured fleet world makes a missing identity a refusal by id instead of an open world). The rest of this page is the older move to schema 9, which `migrate` still makes in the same run for a file from 1.25.x or earlier.
 
 Run it once per file:
 
@@ -13,7 +15,7 @@ source /opt/ros/jazzy/setup.bash
 ros2 airlock migrate airlock.yaml
 ```
 
-`migrate` writes `airlock.schema9.yaml` beside your file (`--in-place` rewrites the file and keeps a `.bak`, `-o <path>` names the output), and rewrites the fragments of an include directory the same way, into `<include_dir>.schema9/`. It reads every schema from 1 to 8 and goes straight to 9 in one run, so a file from 1.23.0 never needs an older release's tool first. It keeps your comments and the order of your entries. It prints one line for every change, what the new file reserves in shared memory and which entries cost the most, and then runs `airlock check` on the result. Exit code 0 means the new file is written and checks clean; 3 means it is written and something needs your attention, which the output names; 2 means it could not read or write a file. Running it on a schema 9 file changes nothing.
+`migrate` writes `airlock.schema10.yaml` beside your file (`--in-place` rewrites the file and keeps a `.bak`, `-o <path>` names the output), and rewrites the fragments of an include directory the same way, into `<include_dir>.schema10/`. It reads every schema from 1 to 9 and goes straight to 10 in one run, so a file from 1.23.0 never needs an older release's tool first. It keeps your comments and the order of your entries. It prints one line for every change, what the new file reserves in shared memory and which entries cost the most, and then runs `airlock check` on the result. Exit code 0 means the new file is written and checks clean; 3 means it is written and something needs your attention, which the output names; 2 means it could not read or write a file. Running it on a schema 10 file changes nothing.
 
 ## From schema 8: the version line
 
@@ -27,7 +29,7 @@ Schema 8 gives every topic lane a class, `control`, `normal` or `bulk`, and give
 
 ## What `migrate` writes for you
 
-- `schema: 9`, in the file and in every fragment.
+- `schema: 10`, in the file and in every fragment.
 - `class: bulk` and `max_bytes_per_s: 4194304` on every exact topic entry that schema 8 classes as bulk, each with a `# migrate:` comment saying why. An entry is bulk when it sets `max_bytes` to 256 KiB or more, or when it sets no `max_bytes` and its type is an image, a point cloud, a disparity image, an occupancy grid or a theora packet (the list is `share/ros2_airlock/bulk_types.yaml`, and your own `bulk_types.d/` beside the config adds to it). An image entry with a `max_bytes` below 256 KiB stays normal and gets nothing. `migrate` lists every such entry. Raise the cap on the ones that need more, or set `max_bytes_per_s: 0` to lift it.
 - From a schema 1 to 6 file only: an explicit `max_response_bytes` on every service and action entry that has none, with a `# migrate:` comment saying why. Before schema 7 every service reserved a fixed 10 MiB response channel. Since schema 7 the channel is sized from the entry, and an entry without the key gets its request cap, which is too small for a service that answers with a list. So `migrate` writes the largest response the running halves have seen, rounded up to a power of two, when it can read their status files (`--status robot=<file>` or `--ipc-dir`); otherwise 10 MiB when the file's budget can afford it, and 64 KiB when it cannot. Check the value against what your service really returns. A schema 7 file already has the right default and gets nothing here.
 - From a schema 1 to 6 file only: a higher `airlock.max_lanes` with a comment, when the file names more entries than the old value allows (an action counts as five lanes).
@@ -79,11 +81,11 @@ airlock:
           max_bytes: 4096
 ```
 
-The same wall at schema 9, after `migrate` and the edits it asked for:
+The same wall at schema 10, after `migrate` and the edits it asked for:
 
 ```yaml
 # yaml-language-server: $schema=https://raw.githubusercontent.com/husarion/ros2-airlock-release/main/schema/airlock.schema.json
-schema: 9
+schema: 10
 airlock:
   ipc: { dir: /run/airlock, listener: robot, queue_depth: 2 }
   worlds:
@@ -126,7 +128,7 @@ airlock:
 The first line points your editor at the config schema, so it completes the keys and marks a wrong one while you type. That URL always serves the newest release's schema. The schema of one release is the `airlock.schema-<version>.json` file on its release page, and the same file is inside the image at `/opt/ros2_airlock/share/ros2_airlock/schema/airlock.schema.json`:
 
 ```bash
-id=$(docker create husarion/ros2-airlock:1.30.2-jazzy)
+id=$(docker create husarion/ros2-airlock:1.31.0-jazzy)
 docker cp "$id:/opt/ros2_airlock/share/ros2_airlock/schema/airlock.schema.json" - | tar -xO > airlock.schema.json
 docker rm "$id"
 ```
@@ -151,8 +153,8 @@ The keys schema 7 added (`max_response_bytes`, `service_idle_s`, service and act
 
 ## Fragments in the include directory
 
-With `include_dir: airlock.yaml.d`, both halves read every `*.yaml` in that directory, in byte-wise name order, after the base file. A fragment holds `schema: 9` and `airlock: { directions: [...] }` and nothing else, and its schema must equal the base file's. Its directions merge with the base by the usual rules, so a topic stated twice in one direction is still an error across files. At most 256 fragments of 1 MiB each; a symlink or a group- or other-writable fragment is refused. Any error in any file refuses the whole load, and on SIGHUP the running config stays.
+With `include_dir: airlock.yaml.d`, both halves read every `*.yaml` in that directory, in byte-wise name order, after the base file. A fragment holds `schema: 10` and `airlock: { directions: [...] }` and nothing else, and its schema must equal the base file's. Its directions merge with the base by the usual rules, so a topic stated twice in one direction is still an error across files. At most 256 fragments of 1 MiB each; a symlink or a group- or other-writable fragment is refused. Any error in any file refuses the whole load, and on SIGHUP the running config stays.
 
 ## Both halves move together
 
-An engine older than 1.26.0 refuses a schema 9 file, and a 1.26.0 engine refuses every older one. A 1.26.0 half also refuses to pair with a half that reads another schema, before anything crosses (`config_schema` in its status, its log and `airlock doctor`, naming both schemas and both engine versions); neither half exits, and nothing crosses until both run the same release. A half refuses a peer that speaks an older control protocol the same way (`proto_minor`). Upgrade both halves and move the file in one step. To go back to an older engine, render the file for that engine again (for 1.25.x, `schema: 8` is the only change).
+An engine older than 1.26.0 refuses a schema 9 file, and a 1.26.0 engine refuses every older one. A 1.26.0 half also refuses to pair with a half that reads another schema, before anything crosses (`config_schema` in its status, its log and `airlock doctor`, naming both schemas and both engine versions); neither half exits, and nothing crosses until both run the same release. A half refuses a peer that speaks an older control protocol the same way (`proto_minor`). Upgrade both halves and move the file in one step. To go back to an older engine, render the file for that engine again (for 1.26.0 to 1.30.x, `schema: 9` and no `security` key; for 1.25.x, `schema: 8`).
