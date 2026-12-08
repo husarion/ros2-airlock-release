@@ -1,18 +1,18 @@
 # Add a command topic
 
-Commands flow against the sensor stream: from the fleet world into the robot world. Add a second direction to the config from [Bridge your first topic](bridge-your-first-topic.md):
+Commands flow against the sensor stream: from the application world into the embedded world. Add a second direction to the config from [Bridge your first topic](bridge-your-first-topic.md):
 
 ```yaml
 # yaml-language-server: $schema=https://raw.githubusercontent.com/husarion/ros2-airlock-release/main/schema/airlock.schema.json
-schema: 10
+schema: 11
 airlock:
-  ipc: { dir: /tmp/airlock, listener: robot }
+  ipc: { dir: /tmp/airlock, listener: embedded }
   worlds:
-    robot: {}
-    fleet: {}
+    embedded: { protected: true }
+    application: { protected: false }
   directions:
-    - from: robot
-      to: fleet
+    - from: embedded
+      to: application
       namespace: /my_robot
       topics:
         - topic: /chatter
@@ -20,8 +20,8 @@ airlock:
           max_bytes: 65536
           max_hz: 50
 
-    - from: fleet
-      to: robot
+    - from: application
+      to: embedded
       namespace: ""
       topics:
         - topic: /my_robot/cmd_vel
@@ -32,20 +32,20 @@ airlock:
           max_bytes: 4096
 ```
 
-Restart the halves (or send both `SIGHUP` for a live reload), then drive from the fleet world and watch the robot world receive it:
+Restart the halves (or send both `SIGHUP` for a live reload), then drive from the application world and watch the embedded world receive it:
 
 ```bash
-# fleet world: publish a command on the robot's namespaced name
+# application world: publish a command on the robot's namespaced name
 ROS_DOMAIN_ID=18 ros2 topic pub -r 5 /my_robot/cmd_vel geometry_msgs/msg/TwistStamped \
   '{twist: {linear: {x: 0.5}}}'
 
-# robot world: the driver's unnamespaced topic
+# embedded world: the driver's unnamespaced topic
 ROS_DOMAIN_ID=17 ros2 topic echo /cmd_vel geometry_msgs/msg/TwistStamped
 ```
 
 ## Reading the entry
 
-**Names are source-world names.** `topic:` is the name in the direction's `from` world. Fleet participants publish on `/my_robot/cmd_vel` because that is the robot's public name out there; `rename: /cmd_vel` is what the robot's driver actually subscribes to. The inbound direction has `namespace: ""` because the robot world is not namespaced.
+**Names are source-world names.** `topic:` is the name in the direction's `from` world. Participants in the application world publish on `/my_robot/cmd_vel` because that is the robot's public name out there; `rename: /cmd_vel` is what the robot's driver actually subscribes to. The inbound direction has `namespace: ""` because the embedded world is not namespaced.
 
 **Exact name, declared type.** Globs are allowed everywhere, but on a direction facing a network you don't fully control, list commands individually with their type. The attack surface stays enumerable, and a publisher offering a different type on the name is rejected instead of forwarded.
 
@@ -53,4 +53,4 @@ ROS_DOMAIN_ID=17 ros2 topic echo /cmd_vel geometry_msgs/msg/TwistStamped
 
 **One name, one direction.** The same topic name cannot appear in both directions; validation rejects it. That rule is what makes bridge loops structurally impossible.
 
-If losing this command stream mid-motion matters, the production profile adds a `deadman` to the entry: the robot-side half publishes a configured neutral payload (zero velocity) when the stream dies. That and the audit trail are covered in [Harden — the airlock pattern](harden-the-airlock-pattern.md).
+If losing this command stream mid-motion matters, the production profile adds a `deadman` to the entry: the embedded half publishes a configured neutral payload (zero velocity) when the stream dies. That and the audit trail are covered in [Harden — the airlock pattern](harden-the-airlock-pattern.md).

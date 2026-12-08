@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/husarion/ros2-airlock-release/main/schema/airlock.schema.json",
-  "title": "ros2_airlock configuration (schema 10)",
-  "description": "SPEC.md §4, schema 10 (docs/2026-11-14-SPEC-1.30.0.md A1: schema 9 plus the optional worlds.<w>.security assertion; schema 9 was docs/2026-10-17-SPEC-1.26.0.md SD2: schema 8 of docs/2026-10-13-SPEC-1.25.0.md Part C, C.5, under a new number; schema 8 was schema 7 of docs/2026-10-02-SPEC-SERVICES-AT-SCALE.md §16 plus the lane classes and byte caps): the ONLY schema an engine >= 1.31.0 reads; a file at schema 1-9 is refused at load and by `airlock check` (exit 2) naming `ros2 airlock migrate`, which rewrites it (schema/MIGRATION.md). Machine-validation contract for husarion-cockpit and editors; `airlock check` additionally enforces the semantic rules: the loop rule, world references, the listener's inbound rules (every entry into it typed, a glob into it listing `types:`, a service or action glob into it setting `max_matches`), and the standing set: every EXACT entry's channels reserved at load, (cap + 24) x (queue_depth + 3) bytes per channel plus a fixed per-channel overhead (`airlock_half --constants`), refused over ipc.shm_budget naming the entries largest first, and the exact entries' lanes (topic 1, service 1, action 5, tf 2-4) refused over airlock.max_lanes. `*` matches within one name segment and a segment that is exactly `**` matches one or more whole segments; a wildcard never matches a hidden segment or a reserved name. Every topic lane has a class, `control`, `normal` or `bulk` (an explicit `class:`; else control for /tf, /tf_static and `protected: true`; bulk for a type in share/ros2_airlock/bulk_types.yaml or <config dir>/bulk_types.d/*.yaml, or an explicit `max_bytes` at or above airlock.bulk_threshold_bytes; else normal); `airlock check --plan` prints each entry's class, reason and effective cap.",
+  "title": "ros2_airlock configuration (schema 11)",
+  "description": "SPEC.md §4, schema 11 (docs/2026-12-06-SPEC-1.32.0.md §1.1: schema 10 plus the worlds.<w>.protected and worlds.<w>.inbound_bytes_per_s keys; schema 10 was docs/2026-11-14-SPEC-1.30.0.md A1: schema 9 plus the optional worlds.<w>.security assertion; schema 9 was docs/2026-10-17-SPEC-1.26.0.md SD2: schema 8 of docs/2026-10-13-SPEC-1.25.0.md Part C, C.5, under a new number; schema 8 was schema 7 of docs/2026-10-02-SPEC-SERVICES-AT-SCALE.md §16 plus the lane classes and byte caps): the ONLY schema an engine >= 1.32.0 reads; a file at schema 1-10 is refused at load and by `airlock check` (exit 2) naming `ros2 airlock migrate`, which rewrites it (schema/MIGRATION.md). Machine-validation contract for husarion-cockpit and editors; `airlock check` additionally enforces the semantic rules: the loop rule, world references, the inbound rules of a protected world (every entry into it typed, a glob into it listing `types:`, a service or action glob into it setting `max_matches`), and the standing set: every EXACT entry's channels reserved at load, (cap + 24) x (queue_depth + 3) bytes per channel plus a fixed per-channel overhead (`airlock_half --constants`), refused over ipc.shm_budget naming the entries largest first, and the exact entries' lanes (topic 1, service 1, action 5, tf 2-4) refused over airlock.max_lanes. `*` matches within one name segment and a segment that is exactly `**` matches one or more whole segments; a wildcard never matches a hidden segment or a reserved name. Every topic lane has a class, `control`, `normal` or `bulk` (an explicit `class:`; else control for /tf, /tf_static and `protected: true`; bulk for a type in share/ros2_airlock/bulk_types.yaml or <config dir>/bulk_types.d/*.yaml, or an explicit `max_bytes` at or above airlock.bulk_threshold_bytes; else normal); `airlock check --plan` prints each entry's class, reason and effective cap.",
   "type": "object",
   "required": [
     "schema",
@@ -11,8 +11,8 @@
   "additionalProperties": false,
   "properties": {
     "schema": {
-      "const": 10,
-      "description": "The one schema 1.31.0 reads. A file at 1-9 is refused naming `ros2 airlock migrate <file>`, which rewrites it in one pass (a schema 8 or 9 file as a version-line change)."
+      "const": 11,
+      "description": "The one schema 1.32.0 reads. A file at 1-10 is refused naming `ros2 airlock migrate <file>`, which rewrites it in one pass (a schema 8 to 10 file as a version-line change plus `protected` on both worlds)."
     },
     "airlock": {
       "type": "object",
@@ -164,6 +164,16 @@
               "diagnostics": {
                 "type": "boolean"
               },
+              "protected": {
+                "type": "boolean",
+                "description": "Schema 11 (1.32.0, docs/2026-12-06-SPEC-1.32.0.md §1.1 row 2, §4): this world is defended against the other half; absent is `true`. A plain boolean. `airlock migrate` writes it on both worlds: `true` on the world `ipc.listener` names (the first world when the key is absent), `false` on the other. 1.32.0 slice B1 reads and reports it (the status's `world_protected` and `peer_world_protected`, check --plan's `worlds`); the defence follows it from the release's later slices."
+              },
+              "inbound_bytes_per_s": {
+                "type": "integer",
+                "minimum": 1048576,
+                "maximum": 1099511627776,
+                "description": "Schema 11 (1.32.0, §1.1 row 48): the aggregate budget of the topic lanes into this world, bytes per second; default 67108864 (64 MiB/s). Read only when the world is protected; service and action frames never pass it."
+              },
               "security": {
                 "enum": ["required", "off", "any"],
                 "description": "Schema 10 (1.31.0 A1): this world's security assertion; absent is `any`. `required`: the half refuses to start unless its process runs with enforced security and a valid identity sealed for this world, mechanism and domain (`airlock: refused: security.<id>: ...`, exit 2; `security.not_yet_valid` exits 5). `off`: the half refuses a process that carries security configuration (`security.off_but_configured`). `any`: the half starts either way and reports what it sees in the status's `security` block. Names no keystore, enclave or RMW: the mechanism stays in the process environment (R1). Read at start only: a reload that changes it is refused in place by that world's half and applied by the other."
@@ -192,7 +202,7 @@
                   },
                   "allow_untrusted_bind": {
                     "type": "boolean",
-                    "description": "Schema 6 (SPEC-HARDENING §7.2): permits a non-loopback /metrics bind on the connector half; without it such a bind is refused. Default false."
+                    "description": "Schema 6 (SPEC-HARDENING §7.2): permits a non-loopback /metrics bind on a half whose other world is protected (1.32.0 §4.2); without it such a bind is refused. Default false."
                   }
                 }
               },
@@ -208,7 +218,7 @@
                     "type": "string",
                     "pattern": "^/",
                     "maxLength": 107,
-                    "description": "Required. An absolute path whose directory exists, is owned by this half's uid or root and is writable by nobody else; the half never creates it. Keep it out of ipc.dir on the listener half (the connector shares that directory)."
+                    "description": "Required. An absolute path whose directory exists, is owned by this half's uid or root and is writable by nobody else; the half never creates it. Keep it out of ipc.dir on the half of a protected world (the other half shares that directory)."
                   },
                   "allow_uids": {
                     "type": "array",
@@ -593,7 +603,7 @@
               },
               "allow_open_inbound": {
                 "type": "boolean",
-                "description": "Schema 6 (SPEC-DX §3.3): permits a glob with no literal segment (/**, /*) on a direction into the listener's world; refused without it."
+                "description": "Schema 6 (SPEC-DX §3.3): permits a glob with no literal segment (/**, /*) on a direction into a protected world; refused without it."
               },
               "topics": {
                 "type": "array",
@@ -727,7 +737,7 @@
                         "type": "string",
                         "pattern": "^[a-z][a-z0-9_]*/msg/[A-Z][A-Za-z0-9]*$"
                       },
-                      "description": "Schema 6 (SPEC-HARDENING §4): the types a GLOB entry may carry; required on a glob into the listener's world."
+                      "description": "Schema 6 (SPEC-HARDENING §4): the types a GLOB entry may carry; required on a glob into a protected world."
                     },
                     "finite": {
                       "type": "boolean",
@@ -858,7 +868,7 @@
                       "type": "integer",
                       "minimum": 1,
                       "maximum": 65535,
-                      "description": "Schema 7, a glob only: the most service names it carries at once; required on a glob into the listener's world, whose max_matches is reserved out of the glob share of max_lanes."
+                      "description": "Schema 7, a glob only: the most service names it carries at once; required on a glob into a protected world, whose max_matches is reserved out of the glob share of max_lanes."
                     },
                     "types": {
                       "type": "array",
@@ -867,7 +877,7 @@
                         "type": "string",
                         "maxLength": 159
                       },
-                      "description": "Schema 7, a glob only: the pkg/srv/Name types it may carry; required on a glob into the listener's world."
+                      "description": "Schema 7, a glob only: the pkg/srv/Name types it may carry; required on a glob into a protected world."
                     }
                   },
                   "allOf": [

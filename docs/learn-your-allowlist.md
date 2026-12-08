@@ -8,19 +8,19 @@ ros2 airlock learn
 ```
 
 ```text
-robot world, observed for 2 min (ledger live since 19:27)
+embedded world, observed for 2 min (ledger live since 19:27)
 
-  TO FLEET  (data flows out)
+  TO APPLICATION  (data flows out)
   ✓ /battery/battery_status        sensor_msgs/msg/BatteryState     1 pub · 2 min     unbounded (engine default)
   ✓ /hardware/e_stop               std_msgs/msg/Bool                1 pub · latched   8 B fixed · transient_local · lock suggested
   ✓ /odometry/filtered             nav_msgs/msg/Odometry            1 pub · 2 min     unbounded (engine default)
   · /camera/color/image_raw        sensor_msgs/msg/Image            1 pub · 2 min     unbounded (engine default) · heavy, lazy
 
-  WRITES INTO ROBOT  (commented out: uncomment each one yourself)
-  ! /cmd_vel          from fleet   geometry_msgs/msg/TwistStamped   1 sub · 2 min     unbounded (engine default) · deadman 200 ms · max_hz 50
+  WRITES INTO EMBEDDED  (commented out: uncomment each one yourself)
+  ! /cmd_vel          from application geometry_msgs/msg/TwistStamped   1 sub · 2 min     unbounded (engine default) · deadman 200 ms · max_hz 50
 
   hidden: 15 plumbing names (@ros-noise and friends), 1 already configured  (--why-not <name>)
-  offline check: passes (airlock: <merged>/airlock.yaml is valid (schema 10, epoch 39d0b0cd122bcb1f, 1 fragments))
+  offline check: passes (airlock: <merged>/airlock.yaml is valid (schema 11, epoch 39d0b0cd122bcb1f, 1 fragments))
 
   write the proposal:   ros2 airlock learn --write learned.yaml
   try it for 5 minutes: ros2 airlock learn --apply --trial 5m
@@ -33,19 +33,19 @@ robot world, observed for 2 min (ledger live since 19:27)
 `learn` needs no flags on a machine or in a container where a half runs: it finds the config from the running `airlock_half` (or `-c <file>`, or `AIRLOCK_CONFIG`) and reads both halves' files from the config's `ipc.dir`. It must run as the halves' user, because `ipc.dir` is private to them: uid 10001 in the default image, root where the halves run `--user 0`. In Docker that is simply:
 
 ```bash
-docker exec -it <robot half container> bash -lc 'source /opt/ros/jazzy/setup.bash && ros2 airlock learn'
+docker exec -it <embedded half container> bash -lc 'source /opt/ros/jazzy/setup.bash && ros2 airlock learn'
 ```
 
 It reads each half's ledger (`ledger_<world>.json`) and status, the config and its fragments, the engine's presets and the knowledge base that classifies names, and the image's type catalog. It creates no ROS participant and subscribes to nothing. The ledger is always on: each half records the names, types and publisher and subscriber counts its world shows, from the graph sample it already takes every 5 s, so there is no session to start. A name needs to be seen in 3 samples before it is proposed (`--min-evidence`), and the ledger writes each name's first samples as they come, so a fresh pair has its first proposal after about 15 seconds. The ledger survives a half restart in the same world and starts fresh when the half comes up on another RMW, domain, profile, release or boot.
 
 ## What it proposes, and what it never switches on
 
-Learn looks from the listener's world (the robot in the usual setup; `--home <world>` picks the other). A topic with a publisher there is a candidate to carry out. A topic that something there subscribes to while nothing there publishes it is a candidate to carry in.
+Learn looks from the one protected world (the embedded world in the usual setup; with both worlds protected or neither, the first world of the file; `--home <world>` picks another). A topic with a publisher there is a candidate to carry out. A topic that something there subscribes to while nothing there publishes it is a candidate to carry in.
 
 Only topics that carry data OUT, at low risk, are proposed switched on. Everything that writes into a world stays commented out, whichever direction the config would put it in:
 
-- An inbound topic writes into the robot. You uncomment it yourself, after reading the safe settings learn already filled in.
-- Every service and action is commented out in both directions, because a call writes into two worlds: the request or goal lands where the server runs, and the response or feedback lands where the caller runs. Learn labels each one by its effect ("callable from fleet", "robot calls fleet"); on Humble, which cannot count servers and clients, it says the side is unknown.
+- A topic that writes into a protected world (into the world learned from, when no world is protected) is never switched on. You uncomment it yourself, after reading the safe settings learn already filled in. With both worlds protected every topic of both directions is left for review.
+- Every service and action is commented out in both directions, because a call writes into two worlds: the request or goal lands where the server runs, and the response or feedback lands where the caller runs. Learn labels each one by its effect ("callable from application", "embedded calls application"); on Humble, which cannot count servers and clients, it says the side is unknown.
 
 The knowledge base also fills in settings from what the ledger saw:
 
@@ -75,14 +75,14 @@ ros2 airlock learn --why-not /rosout          # why a name is left out
 
 ## Keep the proposal as a file
 
-`--format yaml` prints the proposal as a schema 10 fragment, one comment per entry with its evidence and rule; `--write learned.yaml` writes it after running the engine's own offline check over your config plus the proposal. A proposal that fails that check is a bug in learn mode, so `--write` refuses it. Paste the entries you want into your config, or move the file into the config's include directory (next section). `--format json` prints the same proposal for other tools (`schema/learn.schema.json`).
+`--format yaml` prints the proposal as a schema 11 fragment, one comment per entry with its evidence and rule; `--write learned.yaml` writes it after running the engine's own offline check over your config plus the proposal. A proposal that fails that check is a bug in learn mode, so `--write` refuses it. Paste the entries you want into your config, or move the file into the config's include directory (next section). `--format json` prints the same proposal for other tools (`schema/learn.schema.json`, document 2 since 1.32.0: a lane entry's `direction` is `in` or `out` relative to the world learned from, its name in the other world is `source_name` (was `fleet_name`), `home_protected` says whether that world is protected, and the fact, rule and policy ids are `into_protected`, `safety.into_protected` and `risk.l24.into_protected`, where 1.31.0 had `into_listener`). A rule file of your own under `learn.d` that still matches on `into_listener` is refused, naming the new fact.
 
 ## Try it for five minutes
 
-To apply from the tool, the config must be schema 10 ([Move a config to schema 10](move-a-config-to-schema-9.md)) and name an include directory, a folder of fragment files the halves read beside the base file. These are the two lines that matter:
+To apply from the tool, the config must be schema 11 ([Move a config to schema 11](move-a-config-to-schema-9.md)) and name an include directory, a folder of fragment files the halves read beside the base file. These are the two lines that matter:
 
 ```yaml
-schema: 10
+schema: 11
 airlock:
   include_dir: airlock.yaml.d   # relative to the config file; the tools create it
 ```

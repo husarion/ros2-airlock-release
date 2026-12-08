@@ -37,14 +37,14 @@ The cap keeps the newest sample. When a publisher sends faster than the cap allo
 
 ```yaml
 # yaml-language-server: $schema=https://raw.githubusercontent.com/husarion/ros2-airlock-release/main/schema/airlock.schema.json
-schema: 10
+schema: 11
 airlock:
-  ipc: { dir: /run/airlock, listener: robot, queue_depth: 2 }
+  ipc: { dir: /run/airlock, listener: embedded, queue_depth: 2 }
   bulk_max_bytes_per_s: 4194304 # the default, written out: every bulk lane without its own cap
-  worlds: { robot: {}, fleet: {} }
+  worlds: { embedded: { protected: true }, application: { protected: false } }
   directions:
-    - from: robot
-      to: fleet
+    - from: embedded
+      to: application
       namespace: /lynx_0001
       tf: { namespaced: true }
       topics:
@@ -85,14 +85,14 @@ A cap or class change is applied on reload (SIGHUP) without dropping the lane. O
 `ros2 airlock check <file> --plan` prints every entry's class, the reason and the cap it runs at. For the file above:
 
 ```text
-robot -> fleet  topic /odometry/filtered  class: normal  class_reason: max_bytes  cap: unlimited  (promoted to bulk past 262144 B)
-robot -> fleet  topic /camera/color/image_raw/compressed  class: bulk  class_reason: max_bytes  cap: 4194304 B/s
-robot -> fleet  topic /camera/depth/points  class: bulk  class_reason: max_bytes  cap: 16777216 B/s
-robot -> fleet  topic /map  class: bulk  class_reason: max_bytes  cap: unlimited
-robot -> fleet  topic /lights/frame  class: normal  class_reason: explicit  cap: unlimited
-robot -> fleet  topic /tf  class: control  class_reason: tf  cap: unlimited
-robot -> fleet  topic /tf_static  class: control  class_reason: tf  cap: unlimited
-robot -> fleet  service /hardware/e_stop_trigger  class: control  class_reason: service
+embedded -> application  topic /odometry/filtered  class: normal  class_reason: max_bytes  cap: unlimited  (promoted to bulk past 262144 B)
+embedded -> application  topic /camera/color/image_raw/compressed  class: bulk  class_reason: max_bytes  cap: 4194304 B/s
+embedded -> application  topic /camera/depth/points  class: bulk  class_reason: max_bytes  cap: 16777216 B/s
+embedded -> application  topic /map  class: bulk  class_reason: max_bytes  cap: unlimited
+embedded -> application  topic /lights/frame  class: normal  class_reason: explicit  cap: unlimited
+embedded -> application  topic /tf  class: control  class_reason: tf  cap: unlimited
+embedded -> application  topic /tf_static  class: control  class_reason: tf  cap: unlimited
+embedded -> application  service /hardware/e_stop_trigger  class: control  class_reason: service
 ```
 
 A glob prints `class: per-lane`. A bulk entry with `activation: always` is accepted, and `check` notes it as a standing cost: it takes from the start whether or not anyone subscribes.
@@ -133,4 +133,4 @@ The bulk lanes' source callbacks run on the bulk executor's threads, named `alk-
 
 ## A peer that ignores the cap
 
-The destination half of an inbound lane checks the same cap on arrival, with twice the cap as its bound. A fleet half that sends more is dropped at that bound, each excess counts as a `cap_exceeded` strike, and repeated strikes (17 within 10 s) retire the peer as `peer_invalid`, the same escalation as for invalid frames. While a reload is in flight on one half the bound still drops but never strikes, so lowering a cap cannot cost you the session. A peer cannot raise a lane's class either: each half computes the class from its own file.
+The destination half of an inbound lane checks the same cap on arrival, with twice the cap as its bound. An application half that sends more is dropped at that bound, each excess counts as a `cap_exceeded` strike, and repeated strikes (17 within 10 s) retire the peer as `peer_invalid`, the same escalation as for invalid frames. While a reload is in flight on one half the bound still drops but never strikes, so lowering a cap cannot cost you the session. A peer cannot raise a lane's class either: each half computes the class from its own file.

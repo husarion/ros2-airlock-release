@@ -5,7 +5,7 @@
 ```bash
 ros2 airlock check airlock.yaml --plan --format json      # the check and every entry
 ros2 airlock check airlock.yaml --format json             # the check alone, no entries
-ros2 airlock check airlock.yaml --world fleet --format json   # the check for the fleet half
+ros2 airlock check airlock.yaml --world application --format json   # the check for the application half
 ```
 
 `--world <world>` names the half the check is for. It matters on a Humble image only: there `api.actions` is refused (an error) in the named world's `api:` block, and every other world's block, or every block when no `--world` is given, is reported as the note `api.actions_humble`, because a Humble half refuses its own world's block when it starts while a Jazzy or Lyrical half of the other world serves its block. A `--world` that is no world of the file is an error.
@@ -54,8 +54,8 @@ The file of [bounded bulk lanes](bounded-bulk-lanes.md), planned; the notes are 
   "entries": [
     {
       "direction": {
-        "from": "robot",
-        "to": "fleet"
+        "from": "embedded",
+        "to": "application"
       },
       "kind": "topic",
       "name": "/camera/depth/points",
@@ -81,8 +81,8 @@ The file of [bounded bulk lanes](bounded-bulk-lanes.md), planned; the notes are 
     },
     {
       "direction": {
-        "from": "robot",
-        "to": "fleet"
+        "from": "embedded",
+        "to": "application"
       },
       "kind": "tf",
       "name": "/tf",
@@ -108,8 +108,8 @@ The file of [bounded bulk lanes](bounded-bulk-lanes.md), planned; the notes are 
     },
     {
       "direction": {
-        "from": "robot",
-        "to": "fleet"
+        "from": "embedded",
+        "to": "application"
       },
       "kind": "service",
       "name": "/hardware/e_stop_trigger",
@@ -240,6 +240,7 @@ The file of [bounded bulk lanes](bounded-bulk-lanes.md), planned; the notes are 
 | `action_targets[].lost_after_s` | number | A goal with no server, or absent from its status, this long is lost. |
 | `action_targets[].feedback_max_hz` | integer | `api.actions_feedback_max_hz` of the block. |
 | `action_targets[].max_goals` | integer | `api.max_goals` of the block. |
+| `worlds` | object | With `--plan` only (1.32.0): one object per world of the file, by its name, in the file's order, each with `world_protected`, the world's `protected` key (config schema 11; a world without the key reads `true`). |
 
 ## The value lists
 

@@ -45,7 +45,7 @@
     "subject": {
       "type": "string",
       "minLength": 1,
-      "description": "The enrolled peer's certificate subject (subjects.json `subject`, e.g. `CN=/airlock/peers/operator/op1`)."
+      "description": "The enrolled peer's certificate subject (subjects.json `subject`, e.g. `CN=/airlock/application/peers/operator/op1`)."
     },
     "subject_source": {
       "const": "guid",

@@ -4,15 +4,15 @@ Write one file, start two processes, and a topic crosses from an isolated world 
 
 ```yaml
 # yaml-language-server: $schema=https://raw.githubusercontent.com/husarion/ros2-airlock-release/main/schema/airlock.schema.json
-schema: 10
+schema: 11
 airlock:
-  ipc: { dir: /tmp/airlock, listener: robot }
+  ipc: { dir: /tmp/airlock, listener: embedded }
   worlds:
-    robot: {}
-    fleet: {}
+    embedded: { protected: true }
+    application: { protected: false }
   directions:
-    - from: robot
-      to: fleet
+    - from: embedded
+      to: application
       namespace: /my_robot
       topics:
         - topic: /chatter
@@ -24,16 +24,16 @@ airlock:
 Then run one `airlock_half` per world, giving each the world's environment. Here the two worlds are just two domain IDs on one machine:
 
 ```bash
-# terminal 1 — the robot-world half
-ROS_DOMAIN_ID=17 ros2 run ros2_airlock airlock_half --world robot -c airlock.yaml
+# terminal 1 — the embedded half
+ROS_DOMAIN_ID=17 ros2 run ros2_airlock airlock_half --world embedded -c airlock.yaml
 
-# terminal 2 — the fleet-world half
-ROS_DOMAIN_ID=18 ros2 run ros2_airlock airlock_half --world fleet -c airlock.yaml
+# terminal 2 — the application half
+ROS_DOMAIN_ID=18 ros2 run ros2_airlock airlock_half --world application -c airlock.yaml
 
-# terminal 3 — a publisher in the robot world
+# terminal 3 — a publisher in the embedded world
 ROS_DOMAIN_ID=17 ros2 topic pub -r 2 /chatter std_msgs/String 'data: hello'
 
-# terminal 4 — subscribe in the fleet world
+# terminal 4 — subscribe in the application world
 ROS_DOMAIN_ID=18 ros2 topic echo /my_robot/chatter std_msgs/msg/String
 ```
 
@@ -41,15 +41,15 @@ Terminal 4 prints `hello` twice a second. The message was published in domain 17
 
 ## What just happened
 
-**The worlds live in the environment, not in the file.** Each half is an ordinary ROS 2 node in whatever world its process environment describes: `RMW_IMPLEMENTATION`, `ROS_DOMAIN_ID`, and the RMW's own config file (`FASTRTPS_DEFAULT_PROFILES_FILE`, `CYCLONEDDS_URI`, `ZENOH_SESSION_CONFIG_URI`). The example varies only the domain, but the two halves can run different RMW implementations entirely; every ordered pair of fastrtps, cyclonedds, and zenoh is tested. The config file never mentions any of this, which is why changing the fleet network's RMW is a restart of the fleet half and nothing else.
+**The worlds live in the environment, not in the file.** Each half is an ordinary ROS 2 node in whatever world its process environment describes: `RMW_IMPLEMENTATION`, `ROS_DOMAIN_ID`, and the RMW's own config file (`FASTRTPS_DEFAULT_PROFILES_FILE`, `CYCLONEDDS_URI`, `ZENOH_SESSION_CONFIG_URI`). The example varies only the domain, but the two halves can run different RMW implementations entirely; every ordered pair of fastrtps, cyclonedds, and zenoh is tested. The config file never mentions any of this, which is why changing the fleet network's RMW is a restart of the application half and nothing else.
 
 **Both halves read the same file.** `ipc.dir` is where they meet: the control socket and the shared-memory channels live there. On one machine a shared path is enough; in containers, mount the same volume into both and share the IPC namespace (`ipc: service:<peer>` in compose).
 
 **Every listed entry reserves its shared memory at start.** A topic costs `(max_bytes + 24) x (queue_depth + 3)` bytes plus a small fixed amount, and `airlock check` prints the total. A half refuses to start when the total does not fit its host's `/dev/shm`. Docker gives a container 64 MiB of it by default: set caps on your entries, as `max_bytes` does here, and give the container that owns the shared IPC namespace a larger `/dev/shm` when you need more (`docker run --shm-size=1g`, or `shm_size: 1gb` in compose).
 
-**Only what you list exists.** Run `ROS_DOMAIN_ID=18 ros2 topic list` in the fleet world: you see `/my_robot/chatter` and the airlock's own node, and nothing else from the robot world. A direction is a deny-by-default allowlist; a topic not listed is absent from discovery entirely, not merely filtered.
+**Only what you list exists.** Run `ROS_DOMAIN_ID=18 ros2 topic list` in the application world: you see `/my_robot/chatter` and the airlock's own node, and nothing else from the embedded world. A direction is a deny-by-default allowlist; a topic not listed is absent from discovery entirely, not merely filtered.
 
-**Data flows only while someone listens.** Stop terminal 4 and, 1 to 2 s later, the robot-side subscription is torn down (the half checks for subscribers once a second and waits for two checks in a row to find none); the publisher in terminal 3 is back to zero matched subscribers and does no serialization work. The topic stays advertised in the fleet world the whole time. This lazy activation is the default; entries with latched data (`durability: transient_local`) should set `activation: always` so late joiners get history.
+**Data flows only while someone listens.** Stop terminal 4 and, 1 to 2 s later, the embedded half's subscription is torn down (the half checks for subscribers once a second and waits for two checks in a row to find none); the publisher in terminal 3 is back to zero matched subscribers and does no serialization work. The topic stays advertised in the application world the whole time. This lazy activation is the default; entries with latched data (`durability: transient_local`) should set `activation: always` so late joiners get history.
 
 The `type` line is optional. Without it, the airlock discovers the type when a publisher appears, which is what glob entries like `/camera/*` rely on. With it, a publisher with a different type is rejected instead of bridged.
 

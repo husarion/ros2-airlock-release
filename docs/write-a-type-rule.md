@@ -3,7 +3,7 @@
 A lane is refused because the two halves hold different definitions of a type and the airlock will not guess how to map them. You tell it, in a small YAML file both halves reload. Start from what the doctor prints for such a lane, here a service of your own whose request gained a field on the robot's newer release:
 
 ```text
-FAIL [fleet] service /my_robot/dock: my_msgs/srv/Dock_Request is refused (rules_required): peer RIHS01_4f21c0d… vs this image RIHS01_9a7e33b…. the definitions of my_msgs/srv/Dock_Request differ and the entry converts only under an explicit rule; paste the rule below into the config directory's type_map.d/ and reload (airlock check --rules validates it). The plan would: drops approach_speed. [unprotected]
+FAIL [application] service /my_robot/dock: my_msgs/srv/Dock_Request is refused (rules_required): peer RIHS01_4f21c0d… vs this image RIHS01_9a7e33b…. the definitions of my_msgs/srv/Dock_Request differ and the entry converts only under an explicit rule; paste the rule below into the config directory's type_map.d/ and reload (airlock check --rules validates it). The plan would: drops approach_speed. [unprotected]
       paste into <config dir>/type_map.d/<name>.yaml and reload:
         schema: 1
         rules:
