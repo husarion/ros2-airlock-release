@@ -20,7 +20,7 @@ embedded world, observed for 2 min (ledger live since 19:27)
   ! /cmd_vel          from application geometry_msgs/msg/TwistStamped   1 sub · 2 min     unbounded (engine default) · deadman 200 ms · max_hz 50
 
   hidden: 15 plumbing names (@ros-noise and friends), 1 already configured  (--why-not <name>)
-  offline check: passes (airlock: <merged>/airlock.yaml is valid (schema 11, epoch 39d0b0cd122bcb1f, 1 fragments))
+  offline check: passes (airlock: <merged>/embedded.yaml is valid (schema 12, epoch 39d0b0cd122bcb1f, 1 fragments))
 
   write the proposal:   ros2 airlock learn --write learned.yaml
   try it for 5 minutes: ros2 airlock learn --apply --trial 5m
@@ -30,27 +30,32 @@ embedded world, observed for 2 min (ledger live since 19:27)
 
 ## Where it runs and what it reads
 
-`learn` needs no flags on a machine or in a container where a half runs: it finds the config from the running `airlock_half` (or `-c <file>`, or `AIRLOCK_CONFIG`) and reads both halves' files from the config's `ipc.dir`. It must run as the halves' user, because `ipc.dir` is private to them: uid 10001 in the default image, root where the halves run `--user 0`. In Docker that is simply:
+`learn` needs no flags on a machine or in a container where a half runs: it finds the half's file from the running `airlock_half` (or `-c <file>`, or `AIRLOCK_CONFIG`) and reads both halves' files from the file's `ipc.dir`. A proposal is for one half's file, the file of the world it learns from (the home world). It must run as the halves' user, because `ipc.dir` is private to them: uid 10001 in the default image, root where the halves run `--user 0`. In Docker that is simply:
 
 ```bash
 docker exec -it <embedded half container> bash -lc 'source /opt/ros/jazzy/setup.bash && ros2 airlock learn'
 ```
 
-It reads each half's ledger (`ledger_<world>.json`) and status, the config and its fragments, the engine's presets and the knowledge base that classifies names, and the image's type catalog. It creates no ROS participant and subscribes to nothing. The ledger is always on: each half records the names, types and publisher and subscriber counts its world shows, from the graph sample it already takes every 5 s, so there is no session to start. A name needs to be seen in 3 samples before it is proposed (`--min-evidence`), and the ledger writes each name's first samples as they come, so a fresh pair has its first proposal after about 15 seconds. The ledger survives a half restart in the same world and starts fresh when the half comes up on another RMW, domain, profile, release or boot.
+It reads each half's ledger (`ledger_<world>.json`) and status, the home half's file and its fragments, the offer catalog of the home half (what the other half offers), the engine's presets and the knowledge base that classifies names, and the image's type catalog. It creates no ROS participant and subscribes to nothing. The ledger is always on: each half records the names, types and publisher and subscriber counts its world shows, from the graph sample it already takes every 5 s, so there is no session to start. A name needs to be seen in 3 samples before it is proposed (`--min-evidence`), and the ledger writes each name's first samples as they come, so a fresh pair has its first proposal after about 15 seconds. The ledger survives a half restart in the same world and starts fresh when the half comes up on another RMW, domain, profile, release or boot.
 
 ## What it proposes, and what it never switches on
 
-Learn looks from the one protected world (the embedded world in the usual setup; with both worlds protected or neither, the first world of the file; `--home <world>` picks another). A topic with a publisher there is a candidate to carry out. A topic that something there subscribes to while nothing there publishes it is a candidate to carry in.
+Learn looks from one world, the home: the one protected world in the usual setup (with both worlds protected or neither, the first world; `--home <world>` picks another). It proposes entries for the home world's file, on both of its sides:
 
-Only topics that carry data OUT, at low risk, are proposed switched on. Everything that writes into a world stays commented out, whichever direction the config would put it in:
+- **`export` candidates:** a name with a publisher or a server in the home world. The candidate says whether the lane would enter a protected world on the other side (`enters_protected`: true when the other half states a protected world, `unknown` with no session).
+- **`import` candidates:** a name the other half offers (it is in the home half's offer catalog), that the home file neither accepts nor excludes, and that something in the home world subscribes to or calls. An offer nobody at home asks for is no candidate: it stays in the catalog (`ros2 airlock graph --offered`), which is the full pick list. With no session there are no `import` candidates, and the output says so.
 
-- A topic that writes into a protected world (into the world learned from, when no world is protected) is never switched on. You uncomment it yourself, after reading the safe settings learn already filled in. With both worlds protected every topic of both directions is left for review.
-- Every service and action is commented out in both directions, because a call writes into two worlds: the request or goal lands where the server runs, and the response or feedback lands where the caller runs. Learn labels each one by its effect ("callable from application", "embedded calls application"); on Humble, which cannot count servers and clients, it says the side is unknown.
+One run gives both sides of its home world; a second half needs a second run, with that world as home. A lane into a protected world is proposed from the other side: run learn with the world that has the source as home, and its `export` candidate carries the type and `enters_protected`, from which the protected world's `import` entry follows.
+
+Only candidates that carry data OUT of the home world, at low risk, are proposed switched on. Everything that writes into a world stays commented out:
+
+- A topic that writes into a protected world (an `import` candidate of a protected home, or an `export` candidate whose `enters_protected` is true or `unknown`) is never switched on. You uncomment it yourself, after reading the safe settings learn already filled in. With both worlds protected every topic is left for review.
+- Every service and action is commented out, because a call writes into two worlds: the request or goal lands where the server runs, and the response or feedback lands where the caller runs. Learn labels each one by its effect ("callable from application", "embedded calls application"); on Humble, which cannot count servers and clients, it says the side is unknown.
 
 The knowledge base also fills in settings from what the ledger saw:
 
-- A topic whose publisher is transient_local gets `qos: { durability: transient_local }`, and small latched state gets `activation: always`.
-- A name that looks safety-related (`e_stop`, `estop`, `safety`, `emergency`) gets a lock suggestion, written as a comment. Learn never writes `protected: true` into a proposal: a trial entry cannot carry it, and removing a protected entry later needs a restart of both halves. Add it yourself once you keep the entry.
+- A topic whose publisher is transient_local gets `qos: { durability: transient_local }` on an `export` candidate and `qos_out` on an `import` candidate, and small latched state gets `activation: always` (an importer's key).
+- A name that looks safety-related (`e_stop`, `estop`, `safety`, `emergency`) gets a lock suggestion, written as a comment. Learn never writes `protected: true` into a proposal: a trial entry cannot carry it, and removing a protected entry later needs a restart of that half. Add it yourself once you keep the entry.
 - A velocity command into the robot gets `max_hz: 50` and a 200 ms `deadman` with a zero neutral.
 - Images, point clouds and occupancy grids stay lazy and are left for review.
 - A topic whose frames were larger than 256 KiB (`airlock.bulk_threshold_bytes`) gets `class: bulk` and the 4 MiB/s cap (`max_bytes_per_s`), which the engine would give it anyway once a large frame arrives; the entry says so, and you can raise the cap there ([Keep camera traffic away from tf](bounded-bulk-lanes.md)).
@@ -66,7 +71,7 @@ Plumbing never reaches the table. The engine ships three presets, which you can 
 - `@debug`: the controller_manager statistics, introspection and activity topics and `diagnostics_agg`. Shown with `--include debug`.
 - `@lifecycle`: the lifecycle management services. Shown, commented out, with `--include lifecycle`.
 
-Names the config already carries, types this image cannot load, and names seen with more than one type are left out as well. Ask about any name:
+Names the home file already carries or excludes, types this image cannot load, and names seen with more than one type are left out as well. Ask about any name:
 
 ```bash
 ros2 airlock learn --why /hardware/e_stop     # the evidence and the rule behind a candidate
@@ -75,25 +80,25 @@ ros2 airlock learn --why-not /rosout          # why a name is left out
 
 ## Keep the proposal as a file
 
-`--format yaml` prints the proposal as a schema 11 fragment, one comment per entry with its evidence and rule; `--write learned.yaml` writes it after running the engine's own offline check over your config plus the proposal. A proposal that fails that check is a bug in learn mode, so `--write` refuses it. Paste the entries you want into your config, or move the file into the config's include directory (next section). `--format json` prints the same proposal for other tools (`schema/learn.schema.json`, document 2 since 1.32.0: a lane entry's `direction` is `in` or `out` relative to the world learned from, its name in the other world is `source_name` (was `fleet_name`), `home_protected` says whether that world is protected, and the fact, rule and policy ids are `into_protected`, `safety.into_protected` and `risk.l24.into_protected`, where 1.31.0 had `into_listener`). A rule file of your own under `learn.d` that still matches on `into_listener` is refused, naming the new fact.
+`--format yaml` prints the proposal as a schema 12 fragment of the home world's file, one comment per entry with its evidence and rule; `--write learned.yaml` writes it after running the engine's own offline check over the home file plus the proposal. A proposal that fails that check is a bug in learn mode, so `--write` refuses it. Paste the entries you want into the file, or move the file into its include directory (next section). `--format json` prints the same proposal for other tools (`schema/learn.schema.json`, document 3 from 1.33.0). A candidate's `lane_key` is `{kind, side, name}`: `side` is `export` or `import` and `name` the wire name. Its `lane_entry` is the entry to write, with a closed list of keys per side: on both `kind`, `side`, `name`, `type` and, where the local name differs from the wire name, `local_name`; on an `export` topic also `qos`, `max_hz`, `max_bytes`, on an `import` topic also `activation`, `qos_out`, `max_hz`, `max_bytes`, `deadman`, `record`, and on a service or action `timeout_s`. The risk facts `enters_protected` and `into_protected` sit on the candidate beside it. Document 2's `direction` and `source_name` are gone. A rule file of your own under `learn.d` that still matches on `into_listener` is refused, naming the fact `into_protected`.
 
 ## Try it for five minutes
 
-To apply from the tool, the config must be schema 11 ([Move a config to schema 11](move-a-config-to-schema-9.md)) and name an include directory, a folder of fragment files the halves read beside the base file. These are the two lines that matter:
+To apply from the tool, the home world's file must be schema 12 ([Move a config to schema 12](move-a-config-to-schema-12.md)) and name an include directory, a folder of fragment files its half reads beside the file. These are the two lines that matter:
 
-```yaml
-schema: 11
+```text
+schema: 12
 airlock:
-  include_dir: airlock.yaml.d   # relative to the config file; the tools create it
+  include_dir: embedded.d   # relative to the file; the tools create it
 ```
 
-Mount the config's directory into both halves, not just the file, so both see the same fragments. `ros2 airlock init` writes a config and a compose file set up this way ([the toolbox](use-the-toolbox.md)). Then:
+Mount the file's directory into its half, not just the file, so the half sees the fragments. `ros2 airlock init` writes two files and a compose file set up this way ([the toolbox](use-the-toolbox.md)). Then:
 
 ```bash
 ros2 airlock learn --apply --trial 5m
 ```
 
-The tool writes the switched-on entries, and only those, into `airlock.yaml.d/50-learn-<time>.yaml` with an `expires` deadline on each, prints the reload plan for both halves, asks, sends SIGHUP to both halves and waits until both run the new config. On a terminal it then counts down: `k` keeps the entries, `r` removes them now, `q` walks away. The same actions later:
+The tool writes the switched-on entries, and only those, into `embedded.d/50-learn-<time>.yaml` with an `expires` deadline on each, prints the reload plan of the home half, asks, sends SIGHUP (a half whose own file did not change does nothing with it) and waits until the home half runs the new file. A switched-on `export` entry carries something only once the other file accepts it: `ros2 airlock lanes` shows it `not_accepted` until then. On a terminal it then counts down: `k` keeps the entries, `r` removes them now, `q` walks away. The same actions later:
 
 ```bash
 ros2 airlock learn --keep      # the newest trial: its entries no longer expire (a hitless reload)
@@ -106,9 +111,9 @@ Expiring entries need a synchronised clock. Until the kernel reports the clock s
 
 ## When `--apply` refuses
 
-- **The config has no `include_dir`.** The tool treats it as managed by something else and never rewrites it. It prints the config's `managed_by:` value if it has one. On Husarion robots the config is rendered by Husarion Cockpit: add lanes from its Lanes page instead. Otherwise add `include_dir` as above, or use `--write` and edit the config yourself.
-- **A half lacks a capability.** Trials need both halves on 1.22.0 or later (the status lists `include_dir` and `expires`); the tool names the half that lacks it.
-- **The tool cannot signal the halves.** From another PID namespace (a separate container), the fragment is written, the tool prints the reload command to run (`docker kill -s HUP <container>` for each half) and exits 3. When it can signal one half and both halves run a release that speaks protocol 1.7 or later, it signals that half, which asks the other to re-read its config, so one signal is enough.
+- **The file has no `include_dir`.** The tool treats it as managed by something else and never rewrites it. It prints the file's `managed_by:` value if it has one. On Husarion robots the config is rendered by Husarion Cockpit: add lanes from its Lanes page instead. Otherwise add `include_dir` as above, or use `--write` and edit the file yourself.
+- **A half lacks a capability.** Trials need the home half on 1.33.0 (its status lists `include_dir` and `expires`); the tool names the half that lacks it.
+- **The tool cannot signal the half.** From another PID namespace (a separate container), the fragment is written, the tool prints the reload command to run (`docker kill -s HUP <container>`) and exits 3.
 
 ## More ways to use it
 

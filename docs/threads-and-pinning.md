@@ -65,24 +65,40 @@ Affinity is the deployment's decision. The scheduling policy of the real-time el
 
 ## Real-time priority
 
-The engine can run the destination pumps of `control` topic lanes at SCHED_FIFO, so a `/tf` frame or a command that has crossed the wall is published into its world ahead of everything that runs at normal priority. You turn it on in the config:
+The engine can run the destination pumps of `control` topic lanes at SCHED_FIFO, so a `/tf` frame or a command that has crossed the wall is published into its world ahead of everything that runs at normal priority. `rt` is a key of each half's own file and acts on the pumps of that half, the lanes its file imports. You turn it on in the file of the half that delivers the commands, here the robot's:
 
 ```yaml
 # yaml-language-server: $schema=https://raw.githubusercontent.com/husarion/ros2-airlock-release/main/schema/airlock.schema.json
-schema: 11
+schema: 12
 airlock:
+  world: { name: embedded, protected: true }
+  peer: { name: application }
   ipc: { dir: /run/airlock, listener: embedded, queue_depth: 2 }
   rt: { pump_fifo_priority: 5 } # pump_batch: 8 and max_frame_bytes: 65536 are the defaults
-  worlds: { embedded: { protected: true }, application: { protected: false } }
-  directions:
-    - from: application
-      to: embedded
-      topics:
-        - topic: /cmd_vel
-          type: geometry_msgs/msg/TwistStamped
-          max_bytes: 4096
-          max_hz: 50
-          class: control
+  import:
+    topics:
+      - topic: /cmd_vel
+        type: geometry_msgs/msg/TwistStamped
+        max_bytes: 4096
+        max_hz: 50
+        class: control
+```
+
+The application file that offers the command needs no `rt` key:
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/husarion/ros2-airlock-release/main/schema/airlock.schema.json
+schema: 12
+airlock:
+  world: { name: application, protected: false }
+  peer: { name: embedded }
+  ipc: { dir: /run/airlock, listener: embedded, queue_depth: 2 }
+  export:
+    topics:
+      - topic: /cmd_vel
+        type: geometry_msgs/msg/TwistStamped
+        max_bytes: 4096
+        max_hz: 50
 ```
 
 | Key | Range | Default | What it does |
@@ -91,7 +107,7 @@ airlock:
 | `pump_batch` | 1-64 | 8 | The frames a real-time pump takes in one wake before it waits up to 1 ms, which hands the CPU to the other work on it. |
 | `max_frame_bytes` | 4096-1048576 | 65536 | The largest `max_bytes` a real-time pump serves. The time a pump holds the CPU grows with the frame, so a `control` lane above it runs without real-time priority (`rt: ineligible:max_bytes` on its row, and `airlock check` warns). |
 
-Only the `alk-rxc-*` pumps are eligible: the pumps of `control` topic lanes (`/tf`, `/tf_static`, a `protected: true` entry, an explicit `class: control`, an action's feedback and status) whose `max_bytes` is within `max_frame_bytes`. The executors, the service pumps (`alk-sd-*`, `alk-ss-*`), the `normal` and `bulk` pumps and every other engine thread stay at normal priority. That means the source hop of a control lane, the take on `alk-exc-*`, is not real-time: the class split protects it, and the priority covers the hop from shared memory into the destination world. The tf block's lanes carry the block's `max_bytes`, 64 KiB unless `tf.max_bytes` says otherwise, so with the default `max_frame_bytes` they are eligible; a tf block set above `max_frame_bytes` runs without real-time priority and `airlock check` warns.
+Only the `alk-rxc-*` pumps are eligible: the pumps of `control` topic lanes (`/tf`, `/tf_static`, a `protected: true` entry, an explicit `class: control`, an action's feedback and status) whose `max_bytes` is within `max_frame_bytes`. The class is the one both files agree on: the more restricted of the two stated classes, so a `class: control` in the importing file holds unless the other file states `normal` or `bulk`. The executors, the service pumps (`alk-sd-*`, `alk-ss-*`), the `normal` and `bulk` pumps and every other engine thread stay at normal priority. That means the source hop of a control lane, the take on `alk-exc-*`, is not real-time: the class split protects it, and the priority covers the hop from shared memory into the destination world. The tf block's lanes carry the block's `max_bytes`, 64 KiB unless `tf.max_bytes` says otherwise, so with the default `max_frame_bytes` they are eligible; a tf block set above `max_frame_bytes` runs without real-time priority and `airlock check` warns.
 
 A reload that changes `airlock.rt` applies the new policy to every eligible pump at once, and a lane whose class changes moves in or out of SCHED_FIFO with it. Nothing restarts.
 

@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/husarion/ros2-airlock-release/main/schema/airlock.schema.json",
-  "title": "ros2_airlock configuration (schema 11)",
-  "description": "SPEC.md §4, schema 11 (docs/2026-12-06-SPEC-1.32.0.md §1.1: schema 10 plus the worlds.<w>.protected and worlds.<w>.inbound_bytes_per_s keys; schema 10 was docs/2026-11-14-SPEC-1.30.0.md A1: schema 9 plus the optional worlds.<w>.security assertion; schema 9 was docs/2026-10-17-SPEC-1.26.0.md SD2: schema 8 of docs/2026-10-13-SPEC-1.25.0.md Part C, C.5, under a new number; schema 8 was schema 7 of docs/2026-10-02-SPEC-SERVICES-AT-SCALE.md §16 plus the lane classes and byte caps): the ONLY schema an engine >= 1.32.0 reads; a file at schema 1-10 is refused at load and by `airlock check` (exit 2) naming `ros2 airlock migrate`, which rewrites it (schema/MIGRATION.md). Machine-validation contract for husarion-cockpit and editors; `airlock check` additionally enforces the semantic rules: the loop rule, world references, the inbound rules of a protected world (every entry into it typed, a glob into it listing `types:`, a service or action glob into it setting `max_matches`), and the standing set: every EXACT entry's channels reserved at load, (cap + 24) x (queue_depth + 3) bytes per channel plus a fixed per-channel overhead (`airlock_half --constants`), refused over ipc.shm_budget naming the entries largest first, and the exact entries' lanes (topic 1, service 1, action 5, tf 2-4) refused over airlock.max_lanes. `*` matches within one name segment and a segment that is exactly `**` matches one or more whole segments; a wildcard never matches a hidden segment or a reserved name. Every topic lane has a class, `control`, `normal` or `bulk` (an explicit `class:`; else control for /tf, /tf_static and `protected: true`; bulk for a type in share/ros2_airlock/bulk_types.yaml or <config dir>/bulk_types.d/*.yaml, or an explicit `max_bytes` at or above airlock.bulk_threshold_bytes; else normal); `airlock check --plan` prints each entry's class, reason and effective cap.",
+  "title": "ros2_airlock configuration (schema 12)",
+  "description": "One half's airlock config, schema 12 (1.33.0), the only schema the engine reads. Strict: unknown keys are fatal, and an exporter's key on an import entry, or the reverse, is an unknown key. The keys at every path equal the loader's table (src/config_keys.cpp, config12_key_table), held by test/tools/test_config12_schema_doc.py.",
   "type": "object",
   "required": [
     "schema",
@@ -11,13 +11,15 @@
   "additionalProperties": false,
   "properties": {
     "schema": {
-      "const": 11,
-      "description": "The one schema 1.32.0 reads. A file at 1-10 is refused naming `ros2 airlock migrate <file>`, which rewrites it in one pass (a schema 8 to 10 file as a version-line change plus `protected` on both worlds)."
+      "const": 12,
+      "description": "The config schema: 12, one file per half."
     },
     "airlock": {
       "type": "object",
       "required": [
-        "worlds"
+        "world",
+        "peer",
+        "ipc"
       ],
       "additionalProperties": false,
       "properties": {
@@ -73,7 +75,11 @@
               "maximum": 9,
               "description": "The lowest peer protocol minor this half accepts (since schema 6, SPEC-HARDENING §7.2), at most the engine's own minor (9 since 1.26.0). It can only raise the compiled-in floor of 8 (services at scale DS9): a value of 8 or below changes nothing, so 9 is the only value that tightens admission."
             }
-          }
+          },
+          "required": [
+            "listener"
+          ],
+          "description": "Schema 12 (1.33.0 §3.8 R1): `ipc.dir`, `ipc.listener` and `airlock.max_lanes` are the rendezvous keys, equal in both files; `ipc.listener` is required."
         },
         "forensics": {
           "type": "object",
@@ -138,1035 +144,6 @@
             }
           }
         },
-        "worlds": {
-          "type": "object",
-          "description": "Exactly two user-named worlds (v1 limit enforced by validation, not schema — the shape generalizes to the 1×N star).",
-          "minProperties": 2,
-          "maxProperties": 2,
-          "additionalProperties": {
-            "type": [
-              "object",
-              "null"
-            ],
-            "additionalProperties": false,
-            "properties": {
-              "env": {
-                "type": "object",
-                "description": "Launcher-only convenience; ignored by airlock_half (R1).",
-                "additionalProperties": {
-                  "type": [
-                    "string",
-                    "number",
-                    "boolean"
-                  ]
-                }
-              },
-              "diagnostics": {
-                "type": "boolean"
-              },
-              "protected": {
-                "type": "boolean",
-                "description": "Schema 11 (1.32.0, docs/2026-12-06-SPEC-1.32.0.md §1.1 row 2, §4): this world is defended against the other half; absent is `true`. A plain boolean. `airlock migrate` writes it on both worlds: `true` on the world `ipc.listener` names (the first world when the key is absent), `false` on the other. 1.32.0 slice B1 reads and reports it (the status's `world_protected` and `peer_world_protected`, check --plan's `worlds`); the defence follows it from the release's later slices."
-              },
-              "inbound_bytes_per_s": {
-                "type": "integer",
-                "minimum": 1048576,
-                "maximum": 1099511627776,
-                "description": "Schema 11 (1.32.0, §1.1 row 48): the aggregate budget of the topic lanes into this world, bytes per second; default 67108864 (64 MiB/s). Read only when the world is protected; service and action frames never pass it."
-              },
-              "security": {
-                "enum": ["required", "off", "any"],
-                "description": "Schema 10 (1.31.0 A1): this world's security assertion; absent is `any`. `required`: the half refuses to start unless its process runs with enforced security and a valid identity sealed for this world, mechanism and domain (`airlock: refused: security.<id>: ...`, exit 2; `security.not_yet_valid` exits 5). `off`: the half refuses a process that carries security configuration (`security.off_but_configured`). `any`: the half starts either way and reports what it sees in the status's `security` block. Names no keystore, enclave or RMW: the mechanism stays in the process environment (R1). Read at start only: a reload that changes it is refused in place by that world's half and applied by the other."
-              },
-              "status_dir": {
-                "type": "string",
-                "pattern": "^/",
-                "description": "Schema 9 (1.26.0 SD7): where this world's half writes status_<world>.json, a directory of its own (created 0700 when missing; refused at start when another uid owns it or anyone else may read or write it). Default: ipc.dir. Start-only: a reload that changes it is refused in place. A reader of the status takes the path from here, never from the other half's status."
-              },
-              "forensics_dir": {
-                "type": "string",
-                "pattern": "^/",
-                "description": "Schema 9 (1.26.0 SD7): where this world's half writes its audit rings, black box, violation ring, api audit file and history ring, a directory of its own (the status_dir rules). Default: forensics.dir (the history ring then stays in ipc.dir). Start-only."
-              },
-              "metrics": {
-                "type": "object",
-                "description": "Schema 2 (M5): opt-in Prometheus /metrics endpoint served by this world's half. Airlock-pattern guidance: protected side only, bind localhost/robot-LAN.",
-                "required": [
-                  "bind"
-                ],
-                "additionalProperties": false,
-                "properties": {
-                  "bind": {
-                    "type": "string",
-                    "pattern": "^.+:[0-9]{1,5}$"
-                  },
-                  "allow_untrusted_bind": {
-                    "type": "boolean",
-                    "description": "Schema 6 (SPEC-HARDENING §7.2): permits a non-loopback /metrics bind on a half whose other world is protected (1.32.0 §4.2); without it such a bind is refused. Default false."
-                  }
-                }
-              },
-              "api": {
-                "type": "object",
-                "description": "Schema 9 (1.26.0, docs/2026-10-17-SPEC-1.26.0.md Part A): the host request surface of this world's half, a local stream socket speaking newline-delimited JSON for host tooling. Absent, nothing listens. The half admits uid 0 and allow_uids to the whole block, its own uid to what the wall carries (unless trust_own_uid), and refuses every other uid before reading its request.",
-                "required": [
-                  "socket"
-                ],
-                "additionalProperties": false,
-                "properties": {
-                  "socket": {
-                    "type": "string",
-                    "pattern": "^/",
-                    "maxLength": 107,
-                    "description": "Required. An absolute path whose directory exists, is owned by this half's uid or root and is writable by nobody else; the half never creates it. Keep it out of ipc.dir on the half of a protected world (the other half shares that directory)."
-                  },
-                  "allow_uids": {
-                    "type": "array",
-                    "maxItems": 16,
-                    "items": {
-                      "type": "integer",
-                      "minimum": 1,
-                      "maximum": 4294967294
-                    },
-                    "description": "Uids admitted to the whole block beside 0."
-                  },
-                  "trust_own_uid": {
-                    "type": "boolean",
-                    "description": "Admit this half's own uid to the whole block (default false: the wall's scope only)."
-                  },
-                  "samples": {
-                    "anyOf": [
-                      {
-                        "const": "carried"
-                      },
-                      {
-                        "type": "array",
-                        "items": {
-                          "type": "string",
-                          "pattern": "^/"
-                        }
-                      }
-                    ],
-                    "description": "carried (default): every topic this world's directions carry, and (1.27.0) every lane delivered into this world by its destination name; or a list of exact names: source names of lanes from this world, destination names (namespace and rename applied) of lanes into it."
-                  },
-                  "calls": {
-                    "type": "array",
-                    "items": {
-                      "anyOf": [
-                        {
-                          "type": "string",
-                          "pattern": "^/"
-                        },
-                        {
-                          "type": "object",
-                          "required": [
-                            "service",
-                            "request"
-                          ],
-                          "additionalProperties": false,
-                          "properties": {
-                            "service": {
-                              "type": "string",
-                              "pattern": "^/"
-                            },
-                            "request": {
-                              "type": "object",
-                              "description": "1.27.0: the fixed request (the request type's fields, {} for none): a host call may omit its request (this one is sent) or send one equal to it field for field; anything else is refused not_allowed."
-                            }
-                          }
-                        }
-                      ]
-                    },
-                    "description": "Exact source names of services served in this world, or api.local.services names; since 1.27.0 an item may be {service, request} to fix the request a host call may send. Default: none (read-only)."
-                  },
-                  "retain": {
-                    "type": "array",
-                    "maxItems": 16,
-                    "uniqueItems": true,
-                    "items": {
-                      "type": "string",
-                      "pattern": "^/[^*]*$"
-                    },
-                    "description": "1.26.1: exact topic entries of a direction from this world, and (1.27.0) the destination names of exact entries of a direction into it (each one a name `samples` admits, its max_bytes within max_raw_sample_bytes) that keep a standing reader for the half's life: a sample answers from its newest message (`retained: true`) instead of creating and removing a reader in the world each time, unless the request asks `fresh: true`. One endpoint per name. 1.28.0: also an api.local.topics name (typed and exact, as its entry declares it); every retained name is watchable (`watch`). Default: none."
-                  },
-                  "max_watchers": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 16,
-                    "description": "1.28.0 W3: the watch streams served at once, one of them reserved for uid 0 (a watch line hands its connection's slot of max_connections over to this pool). Default 4."
-                  },
-                  "max_watch_names": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 32,
-                    "description": "1.28.0 W3: the names one watch may carry. Default 8."
-                  },
-                  "max_goals": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 8,
-                    "description": "1.28.0 A1: the goal streams served at once, one of them reserved for uid 0 (an action_goal line hands its connection's slot of max_connections over to this pool; a goal never holds one of max_inflight). Default 2."
-                  },
-                  "actions_feedback_max_hz": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 20,
-                    "description": "1.28.0 A1: feedback lines a second per goal stream at most; newer feedback inside the window replaces the held one, the newest leaves at its end. Status transitions are never held back. Default 5."
-                  },
-                  "actions": {
-                    "type": "array",
-                    "maxItems": 16,
-                    "description": "1.28.0 A3: the actions the host may drive from this half, each served in THIS half's world: an exact action entry of a direction from this world (name it without type or purpose), or a local action the wall does not carry (type and purpose both required). An action delivered into this world from the other is refused (its server lives in the other world). Each answers uid 0 only unless its own allow_uids admits more; api.allow_uids and trust_own_uid never extend to actions. Not on a Humble half (refused by name). Default: none.",
-                    "items": {
-                      "type": "object",
-                      "additionalProperties": false,
-                      "required": ["action", "max_duration_s"],
-                      "properties": {
-                        "action": {"type": "string", "pattern": "^/[^*]*$", "description": "The exact action name in this half's world."},
-                        "max_duration_s": {"type": "number", "minimum": 0.1, "maximum": 86400, "description": "REQUIRED, no default: the half cancels a host goal this long after it sent it and ends its stream `timeout`."},
-                        "accept_timeout_s": {"type": "number", "minimum": 0.1, "maximum": 60, "description": "The server must match and answer the goal within this. Default 5."},
-                        "timeout_s": {"type": "number", "minimum": 0.1, "maximum": 60, "description": "Bounds a cancel's response and the result after a terminal status. Default 2."},
-                        "lost_after_s": {"type": "number", "minimum": 1, "maximum": 600, "description": "A goal whose server matched nothing, or whose id left the status array, this long is `lost` and frees its slot. Default 10."},
-                        "allow_uids": {"type": "array", "maxItems": 16, "items": {"type": "integer", "minimum": 1}, "description": "Uids besides 0 that may drive the action (each must also reach the socket)."},
-                        "goal": {"type": "object", "description": "A fixed goal: a goal request may omit `goal` (this one is sent) or send one equal to it field for field; anything else is refused not_allowed. Exclusive with goal_constraints."},
-                        "goal_constraints": {"type": "object", "maxProperties": 32, "additionalProperties": {"type": ["string", "number", "boolean"]}, "description": "Field paths inside the goal (pose.header.frame_id) pinned to a scalar, checked after the encoder filled the goal; refused not_allowed naming the path. Exclusive with goal."},
-                        "type": {"type": "string", "pattern": "^[a-z][a-z0-9_]*/action/[A-Z][A-Za-z0-9]*$", "description": "A local action's type (pkg/action/Name)."},
-                        "purpose": {"type": "string", "minLength": 1, "maxLength": 255, "description": "A local action's reason for the host to drive what the wall does not carry."}
-                      }
-                    }
-                  },
-                  "adapters": {
-                    "type": "array",
-                    "maxItems": 16,
-                    "description": "1.29.0 C12: the adapters you expect on this half's socket, each by the name its requests state (`adapter`), the uid its process runs as and why it is there. The block declares and matches; it grants nothing (a uid reaches the socket through allow_uids or trust_own_uid as before, and check warns when a declared uid is not admitted). The status's extensions[] reports each one connected, idle or absent, and doctor names a missing one without touching the half's health. Default: none.",
-                    "items": {
-                      "type": "object",
-                      "additionalProperties": false,
-                      "required": ["name", "uid", "purpose"],
-                      "properties": {
-                        "name": {"type": "string", "pattern": "^[a-z0-9_-]{1,32}$", "description": "The adapter's name, unique in the block."},
-                        "uid": {"type": "integer", "minimum": 0, "maximum": 4294967294, "description": "The uid its process runs as; a request naming the adapter from another uid is refused not_allowed and audited."},
-                        "purpose": {"type": "string", "minLength": 1, "maxLength": 255, "description": "Why the adapter is attached (doctor prints it)."},
-                        "stale_s": {"type": "integer", "minimum": 1, "maximum": 86400, "description": "With no connection open and no request for this long, doctor warns extension.stale. Default 60."}
-                      }
-                    }
-                  },
-                  "readiness": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "1.29.0 C12: a readiness profile file (schema/readiness.schema.json; a relative path is the config file's directory's): the topics, services and actions an integration needs in this half's world. The half evaluates it read-only and reports readiness[] in status and doctor; it never gates a lane, a call or a goal. Re-read on SIGHUP. A profile that does not parse never takes the half down: it keeps the running profile (none at start) and reports readiness_error and doctor readiness.profile_invalid; check refuses the file. Default: none."
-                  },
-                  "watch": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "description": "1.28.0 W1, W4, W5: the rates of the watch streams.",
-                    "properties": {
-                      "max_hz": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": 50,
-                        "description": "Updates a second per watched name at most; newer takes inside the window replace the held one, the newest leaves at its end. Default 10."
-                      },
-                      "keepalive_s": {
-                        "type": "number",
-                        "minimum": 0.2,
-                        "maximum": 10,
-                        "description": "A keepalive line after this long without a line; a client that sees none for 3 x keepalive_s treats the half as gone, and a line the client leaves undrained that long closes its stream. Default 1."
-                      },
-                      "max_updates_per_s": {
-                        "type": "integer",
-                        "minimum": 10,
-                        "maximum": 2000,
-                        "description": "The updates the half renders a second across every watch (the thread also serves calls); over it, updates coalesce. Default 200."
-                      }
-                    }
-                  },
-                  "local": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "properties": {
-                      "services": {
-                        "type": "array",
-                        "items": {
-                          "type": "object",
-                          "required": [
-                            "service",
-                            "type",
-                            "purpose"
-                          ],
-                          "additionalProperties": false,
-                          "properties": {
-                            "service": {
-                              "type": "string",
-                              "pattern": "^/"
-                            },
-                            "type": {
-                              "type": "string"
-                            },
-                            "timeout_s": {
-                              "type": "number"
-                            },
-                            "max_request_bytes": {
-                              "type": "integer",
-                              "minimum": 1
-                            },
-                            "max_response_bytes": {
-                              "type": "integer",
-                              "minimum": 1
-                            },
-                            "max_inflight": {
-                              "type": "integer",
-                              "minimum": 1,
-                              "maximum": 1024
-                            },
-                            "finite": {
-                              "type": "boolean"
-                            },
-                            "request": {
-                              "type": "object",
-                              "description": "1.27.0: the fixed request of this local service (see calls)."
-                            },
-                            "purpose": {
-                              "type": "string",
-                              "minLength": 1,
-                              "maxLength": 255,
-                              "description": "Why the host may reach a name the wall does not carry; doctor and the audit print it."
-                            }
-                          }
-                        }
-                      },
-                      "topics": {
-                        "type": "array",
-                        "items": {
-                          "type": "object",
-                          "required": [
-                            "topic",
-                            "type",
-                            "purpose"
-                          ],
-                          "additionalProperties": false,
-                          "properties": {
-                            "topic": {
-                              "type": "string",
-                              "pattern": "^/"
-                            },
-                            "type": {
-                              "type": "string"
-                            },
-                            "max_bytes": {
-                              "type": "integer",
-                              "minimum": 1
-                            },
-                            "purpose": {
-                              "type": "string",
-                              "minLength": 1,
-                              "maxLength": 255,
-                              "description": "Why the host may reach a name the wall does not carry; doctor and the audit print it."
-                            }
-                          }
-                        }
-                      }
-                    },
-                    "description": "Names the wall does not carry that the host may call or sample, never advertised to the peer."
-                  },
-                  "max_connections": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 16
-                  },
-                  "max_inflight": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 8
-                  },
-                  "max_request_bytes": {
-                    "type": "integer",
-                    "minimum": 1024,
-                    "maximum": 1048576
-                  },
-                  "max_sample_bytes": {
-                    "type": "integer",
-                    "minimum": 4096,
-                    "maximum": 16777216
-                  },
-                  "max_raw_sample_bytes": {
-                    "type": "integer",
-                    "minimum": 4096,
-                    "maximum": 67108864
-                  },
-                  "rate": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "properties": {
-                      "samples": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                          "per_s": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "maximum": 1000
-                          },
-                          "burst": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "maximum": 1000
-                          }
-                        }
-                      },
-                      "calls": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                          "per_s": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "maximum": 1000
-                          },
-                          "burst": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "maximum": 1000
-                          }
-                        }
-                      },
-                      "graph": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                          "per_s": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "maximum": 1000
-                          },
-                          "burst": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "maximum": 1000
-                          }
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "propertyNames": {
-            "pattern": "^[a-z][a-z0-9_]{0,30}$"
-          }
-        },
-        "directions": {
-          "type": "array",
-          "description": "Schema 3 union semantics: repeated (from,to) entries are FRAGMENTS of one direction (the renderer appends base + concern + overlay blocks; the engine unions their lane lists — namespace must agree, at most one fragment carries tf or audit, duplicate lane names stay fatal). After merging, at most one direction per ordered pair of the two worlds. Older schemas keep the strict one-entry-per-pair rule, enforced by validation.",
-          "maxItems": 16,
-          "items": {
-            "type": "object",
-            "required": [
-              "from",
-              "to"
-            ],
-            "additionalProperties": false,
-            "properties": {
-              "from": {
-                "type": "string"
-              },
-              "to": {
-                "type": "string"
-              },
-              "namespace": {
-                "type": "string",
-                "pattern": "^$|^/[A-Za-z0-9_/]*[A-Za-z0-9_]$"
-              },
-              "audit": {
-                "type": [
-                  "object",
-                  "null"
-                ],
-                "description": "Schema 2 (M5): presence enables the inbound audit ring for this direction, written by its SOURCE half under its forensics directory. Five record classes (schema/audit_record.schema.json): allowlisted per-message with sender GID, denied-name discovery events and over-cap drops on this direction's topics, and (1.31.0 C2) a `call` or `goal` record for every bridged service call and action goal or cancel that a caller in this direction's `from` world sends through the half, whichever direction's services or actions bridge it. Every record carries IEC 62443-4-2 CR 2.8's category, event id and result; on a secured DDS world a record names the sender's certificate where the half can tell (`subject`, `subject_source`).",
-                "additionalProperties": false,
-                "properties": {
-                  "ring_bytes": {
-                    "type": "integer",
-                    "minimum": 65536,
-                    "maximum": 1073741824
-                  }
-                }
-              },
-              "exclude": {
-                "type": "array",
-                "items": {
-                  "type": "string",
-                  "pattern": "^((topic|service|action):)?(/|\\*\\*|@)"
-                },
-                "description": "Patterns (segment globs), exact names and @preset references subtracted from this direction's globs. Schema 7 (DS3, DS11): an item may name its kind (`topic:`, `service:`, `action:`); a bare item applies to every kind. An exact entry is never excluded. Both halves apply it. Presets come from share/ros2_airlock/presets.d and <config dir>/presets.d (@ros-noise, @debug, @lifecycle ship with the engine)."
-              },
-              "allow_open_inbound": {
-                "type": "boolean",
-                "description": "Schema 6 (SPEC-DX §3.3): permits a glob with no literal segment (/**, /*) on a direction into a protected world; refused without it."
-              },
-              "topics": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "required": [
-                    "topic"
-                  ],
-                  "additionalProperties": false,
-                  "properties": {
-                    "topic": {
-                      "type": "string",
-                      "pattern": "^/"
-                    },
-                    "type": {
-                      "type": "string",
-                      "maxLength": 159,
-                      "pattern": "^[a-z][a-z0-9_]*/(msg|srv|action)/[A-Z][A-Za-z0-9_]*$"
-                    },
-                    "rename": {
-                      "type": "string",
-                      "pattern": "^/"
-                    },
-                    "absolute": {
-                      "type": "boolean",
-                      "description": "1.30.0 (I2): the direction namespace is not applied to this entry's destination, which is then the rename, the prefix-mapped name or the source name. An absolute /tf or /tf_static is refused (the tf block's pair). Default false."
-                    },
-                    "rename_prefix": {
-                      "type": "object",
-                      "additionalProperties": false,
-                      "minProperties": 1,
-                      "description": "1.30.0 (I3), a glob only: a match <strip><rest> is exposed as <add><rest> (under the namespace unless absolute). `strip` is whole segments at the start of the glob's text before its first wildcard; either part may be omitted, not both. Two globs of one direction whose destination prefixes overlap under different maps are refused (rename.ambiguous).",
-                      "properties": {
-                        "strip": {
-                          "type": "string",
-                          "pattern": "^/"
-                        },
-                        "add": {
-                          "type": "string",
-                          "pattern": "^/"
-                        }
-                      }
-                    },
-                    "activation": {
-                      "enum": [
-                        "lazy",
-                        "always"
-                      ]
-                    },
-                    "max_bytes": {
-                      "type": "integer",
-                      "minimum": 1,
-                      "maximum": 1073741824
-                    },
-                    "max_hz": {
-                      "type": "number",
-                      "minimum": 0,
-                      "maximum": 10000,
-                      "description": "0 = unlimited. `max_hz` limits the lane, not each publisher: every publisher of the topic shares the one budget, so two command sources at 30 Hz on a lane capped at 50 Hz lose frames, and two sources publishing in phase can lose one of them entirely. Set `max_hz` for the sum of the sources, or give each source its own topic."
-                    },
-                    "qos": {
-                      "$ref": "#/$defs/qos"
-                    },
-                    "qos_in": {
-                      "$ref": "#/$defs/qos"
-                    },
-                    "qos_out": {
-                      "$ref": "#/$defs/qos"
-                    },
-                    "provenance": {
-                      "enum": [
-                        "base",
-                        "concern",
-                        "overlay"
-                      ],
-                      "description": "Schema 3: renderer-written origin annotation (base config / agent concern / /run overlay), semantically inert for bridging — echoed into status_<world>.json per lane."
-                    },
-                    "expires": {
-                      "type": "string",
-                      "minLength": 1,
-                      "description": "Schemas 3-5: overlay lease expiry, echoed verbatim; the engine never acts on it (requires provenance: overlay). Schema 6 (SPEC-DX §3.4): a strict RFC 3339 instant with a zone that the engine ACTS on — both halves stop bridging the entry at the deadline (the earlier of their monotonic and wall clocks), inert while the kernel clock is unsynchronised, inert across restarts once passed, and a deadline more than 7 days ahead is refused by airlock check. Any provenance; never with protected; outside the reload fingerprint (confirming is hitless)."
-                    },
-                    "protected": {
-                      "type": "boolean",
-                      "description": "Schema 3: arms the SPEC §3.6 reload guard — a reload that drops, shadows, moves or unprotects this entry is rejected in place by the running halves (defense in depth below the cockpit agent). Not valid on glob entries or overlay leases."
-                    },
-                    "record": {
-                      "type": "boolean",
-                      "description": "Schema 2 (M5): black-box rosbag2 of post-enforcement admitted traffic, written by the destination half; bounded by forensics.bag_max_bytes."
-                    },
-                    "frame_prefix": {
-                      "type": "boolean",
-                      "description": "Schema 3 (R6): opt-in per-lane frame rewrite on republish - header.frame_id (and child_frame_id where the type carries one, e.g. nav_msgs/Odometry) prefixed with the direction namespace, exactly the tf.merged rewrite scoped to this entry. Requires a direction namespace; honors tf.shared_frames; empty frames stay untouched; frameless types no-op."
-                    },
-                    "convert": {
-                      "enum": [
-                        "auto",
-                        "explicit",
-                        "deny"
-                      ],
-                      "description": "Schema 5 (SPEC-CROSS-RELEASE §5.2, D8): what the conversion owner may do when the two halves hold different definitions of this type. auto (the default) plans field-level conversion; explicit (the default when protected) requires every dropped, defaulted or widened field to be acknowledged by a rule in type_map.d/; deny refuses any mismatch."
-                    },
-                    "deadman": {
-                      "type": "object",
-                      "description": "Schema 2 (M5): destination-half watchdog — from `ms` after the last admitted message, republish the neutral payload at `hz` until the stream resumes. Typed non-glob entries only.",
-                      "required": [
-                        "ms"
-                      ],
-                      "additionalProperties": false,
-                      "properties": {
-                        "ms": {
-                          "type": "integer",
-                          "minimum": 10,
-                          "maximum": 60000
-                        },
-                        "hz": {
-                          "type": "number",
-                          "exclusiveMinimum": 0,
-                          "maximum": 100
-                        },
-                        "neutral": {
-                          "type": "object",
-                          "description": "YAML field map converted to the topic's type via introspection; unset fields zero-initialized; omitted = all-zeros message."
-                        }
-                      }
-                    },
-                    "types": {
-                      "type": "array",
-                      "minItems": 1,
-                      "items": {
-                        "type": "string",
-                        "pattern": "^[a-z][a-z0-9_]*/msg/[A-Z][A-Za-z0-9]*$"
-                      },
-                      "description": "Schema 6 (SPEC-HARDENING §4): the types a GLOB entry may carry; required on a glob into a protected world."
-                    },
-                    "finite": {
-                      "type": "boolean",
-                      "description": "Schema 6 (SPEC-HARDENING §4): on an entry into the listener's world, drop a frame carrying a non-finite float (default true)."
-                    },
-                    "allow_reserved": {
-                      "type": "boolean",
-                      "description": "Schema 6 (SPEC-HARDENING §7.1): lets an exact entry publish a reserved destination (/clock, /parameter_events, /rosout, a hidden name); refused without it. Not valid on globs."
-                    },
-                    "class": {
-                      "enum": [
-                        "control",
-                        "normal",
-                        "bulk"
-                      ],
-                      "description": "Schema 8 (1.25.0 SD24): the lane's class, over the rules (unset: control for /tf, /tf_static and a protected entry; by an explicit `max_bytes`, bulk at or above airlock.bulk_threshold_bytes and normal below it; else bulk by the bulk type list; else normal, promoted live to bulk past the threshold). `control` is never promoted; `bulk` runs on the bulk executor at nice +10 under the byte cap. Not valid on a service or action entry (always control)."
-                    },
-                    "max_bytes_per_s": {
-                      "type": "integer",
-                      "minimum": 0,
-                      "maximum": 1073741824,
-                      "not": {
-                        "exclusiveMinimum": 0,
-                        "exclusiveMaximum": 65536
-                      },
-                      "description": "Schema 8 (1.25.0 SD25): the lane's byte cap per second; 0 = unlimited, else at least 65536. Unset: airlock.bulk_max_bytes_per_s for a bulk lane, unlimited otherwise. A token bucket at the source holding max(max_bytes, cap / 4), so one sample at the entry's size always fits; above the cap the newest sample is kept and the older ones are counted `dropped_cap`. Hitless on reload."
-                    }
-                  }
-                }
-              },
-              "services": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "required": [
-                    "service"
-                  ],
-                  "additionalProperties": false,
-                  "properties": {
-                    "service": {
-                      "type": "string",
-                      "description": "The source-world service name, or (schema 7, DS2) a segment glob over the service name: a glob takes no `type` (types are discovered; list the allowed ones under `types`), cannot `rename`, be `protected` or `allow_reserved`, and needs `timeout_s` >= 0.5. A pattern without a leading '/' reads as '/pattern'."
-                    },
-                    "type": {
-                      "type": "string",
-                      "maxLength": 159,
-                      "description": "Required on an exact entry; refused on a glob."
-                    },
-                    "rename": {
-                      "type": "string",
-                      "pattern": "^/",
-                      "description": "Schema 3: destination-world exposed name before the namespace prefix (the topic-rename twin) - the service appears in the `to` world as namespace + rename. Exposed names must be unique within a direction."
-                    },
-                    "absolute": {
-                      "type": "boolean",
-                      "description": "1.30.0 (I2): see the topic entry's absolute."
-                    },
-                    "rename_prefix": {
-                      "type": "object",
-                      "additionalProperties": false,
-                      "minProperties": 1,
-                      "description": "1.30.0 (I3), a glob only: see the topic entry's rename_prefix.",
-                      "properties": {
-                        "strip": {
-                          "type": "string",
-                          "pattern": "^/"
-                        },
-                        "add": {
-                          "type": "string",
-                          "pattern": "^/"
-                        }
-                      }
-                    },
-                    "timeout_s": {
-                      "type": "number",
-                      "minimum": 0.001,
-                      "maximum": 3600
-                    },
-                    "max_request_bytes": {
-                      "type": "integer",
-                      "minimum": 1,
-                      "maximum": 1073741824
-                    },
-                    "provenance": {
-                      "enum": [
-                        "base",
-                        "concern",
-                        "overlay"
-                      ]
-                    },
-                    "expires": {
-                      "type": "string",
-                      "minLength": 1,
-                      "description": "See the topic entry's expires."
-                    },
-                    "protected": {
-                      "type": "boolean"
-                    },
-                    "convert": {
-                      "enum": [
-                        "auto",
-                        "explicit",
-                        "deny"
-                      ],
-                      "description": "Schema 5 (SPEC-CROSS-RELEASE §5.2, D23): services default to explicit — a drifted request or response converts only where a rule acknowledges each dropped or defaulted field."
-                    },
-                    "max_inflight": {
-                      "type": "integer",
-                      "minimum": 1,
-                      "maximum": 1024,
-                      "description": "Schema 6 (SPEC-HARDENING §3.4): requests in flight per service (default 8 since 1.24.0, 32 before); past it a request is answered at once with a marked busy reply, by the caller's half first. Since 1.24.0 it also sizes both of the lane's channels: max(queue_depth, max_inflight) + 3 slots each (services at scale §3.2)."
-                    },
-                    "finite": {
-                      "type": "boolean",
-                      "description": "Schema 6 (SPEC-HARDENING §4): on an entry into the listener's world, drop a frame carrying a non-finite float (default true)."
-                    },
-                    "allow_reserved": {
-                      "type": "boolean",
-                      "description": "Schema 6: lets the entry expose a hidden name."
-                    },
-                    "max_response_bytes": {
-                      "type": "integer",
-                      "minimum": 1,
-                      "maximum": 1073741824,
-                      "description": "Schema 7 (DS1): the largest serialized response the lane carries (the response channel's slot); default the entry's max_request_bytes. Before schema 7 every service reserved a fixed 10 MiB."
-                    },
-                    "max_matches": {
-                      "type": "integer",
-                      "minimum": 1,
-                      "maximum": 65535,
-                      "description": "Schema 7, a glob only: the most service names it carries at once; required on a glob into a protected world, whose max_matches is reserved out of the glob share of max_lanes."
-                    },
-                    "types": {
-                      "type": "array",
-                      "minItems": 1,
-                      "items": {
-                        "type": "string",
-                        "maxLength": 159
-                      },
-                      "description": "Schema 7, a glob only: the pkg/srv/Name types it may carry; required on a glob into a protected world."
-                    }
-                  },
-                  "allOf": [
-                    {
-                      "if": {
-                        "properties": {
-                          "service": {
-                            "pattern": "\\*"
-                          }
-                        }
-                      },
-                      "then": {
-                        "not": {
-                          "anyOf": [
-                            {
-                              "required": [
-                                "type"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "rename"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "protected"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "allow_reserved"
-                              ]
-                            }
-                          ]
-                        },
-                        "properties": {
-                          "timeout_s": {
-                            "minimum": 0.5
-                          }
-                        }
-                      },
-                      "else": {
-                        "required": [
-                          "type"
-                        ],
-                        "not": {
-                          "anyOf": [
-                            {
-                              "required": [
-                                "max_matches"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "types"
-                              ]
-                            }
-                          ]
-                        },
-                        "properties": {
-                          "service": {
-                            "pattern": "^/"
-                          }
-                        }
-                      }
-                    }
-                  ]
-                }
-              },
-              "actions": {
-                "type": "array",
-                "description": "Reserved at M1 (free_fleet spike): bridged from M3 as genuine namespaced action servers with the exact _action/* hidden entities.",
-                "items": {
-                  "type": "object",
-                  "required": [
-                    "action"
-                  ],
-                  "additionalProperties": false,
-                  "properties": {
-                    "action": {
-                      "type": "string",
-                      "description": "The action name, or (schema 7, DS2) a segment glob over the action name (never its parts): an action matches only when all five parts exist with one type."
-                    },
-                    "type": {
-                      "type": "string"
-                    },
-                    "rename": {
-                      "type": "string",
-                      "pattern": "^/",
-                      "description": "1.30.0 (I1), an exact entry only: the action's destination name before the namespace; its five parts follow it (<rename>/_action/send_goal, get_result, cancel_goal, feedback, status). A glob cannot rename (it takes rename_prefix)."
-                    },
-                    "absolute": {
-                      "type": "boolean",
-                      "description": "1.30.0 (I2): see the topic entry's absolute; the five parts follow."
-                    },
-                    "rename_prefix": {
-                      "type": "object",
-                      "additionalProperties": false,
-                      "minProperties": 1,
-                      "description": "1.30.0 (I3), a glob only: see the topic entry's rename_prefix; the action's name is mapped and its five parts follow.",
-                      "properties": {
-                        "strip": {
-                          "type": "string",
-                          "pattern": "^/"
-                        },
-                        "add": {
-                          "type": "string",
-                          "pattern": "^/"
-                        }
-                      }
-                    },
-                    "timeout_s": {
-                      "type": "number",
-                      "minimum": 0.001,
-                      "maximum": 3600
-                    },
-                    "provenance": {
-                      "enum": [
-                        "base",
-                        "concern",
-                        "overlay"
-                      ]
-                    },
-                    "expires": {
-                      "type": "string",
-                      "minLength": 1,
-                      "description": "See the topic entry's expires; propagated onto the action's five parts."
-                    },
-                    "protected": {
-                      "type": "boolean"
-                    },
-                    "convert": {
-                      "enum": [
-                        "auto",
-                        "explicit",
-                        "deny"
-                      ],
-                      "description": "Schema 5 (SPEC-CROSS-RELEASE §5.2, D23): propagated onto the action's five parts; every part defaults to explicit."
-                    },
-                    "finite": {
-                      "type": "boolean",
-                      "description": "Schema 6 (SPEC-HARDENING §4): on an entry into the listener's world, drop a frame carrying a non-finite float (default true)."
-                    },
-                    "max_response_bytes": {
-                      "type": "integer",
-                      "minimum": 1,
-                      "maximum": 1073741824,
-                      "description": "Schema 7: the get_result and send_goal response cap (default 65536, the part caps); cancel_goal keeps 4096 both ways."
-                    },
-                    "max_matches": {
-                      "type": "integer",
-                      "minimum": 1,
-                      "maximum": 65535,
-                      "description": "Schema 7, a glob only: the most action names it carries (each holds 5 lanes)."
-                    },
-                    "types": {
-                      "type": "array",
-                      "minItems": 1,
-                      "items": {
-                        "type": "string",
-                        "maxLength": 159
-                      },
-                      "description": "Schema 7, a glob only: the pkg/action/Name types it may carry."
-                    }
-                  },
-                  "allOf": [
-                    {
-                      "if": {
-                        "properties": {
-                          "action": {
-                            "pattern": "\\*"
-                          }
-                        }
-                      },
-                      "then": {
-                        "not": {
-                          "anyOf": [
-                            {
-                              "required": [
-                                "type"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "protected"
-                              ]
-                            }
-                          ]
-                        },
-                        "properties": {
-                          "timeout_s": {
-                            "minimum": 0.5
-                          }
-                        }
-                      },
-                      "else": {
-                        "required": [
-                          "type"
-                        ],
-                        "not": {
-                          "anyOf": [
-                            {
-                              "required": [
-                                "max_matches"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "types"
-                              ]
-                            }
-                          ]
-                        },
-                        "properties": {
-                          "action": {
-                            "pattern": "^/"
-                          }
-                        }
-                      }
-                    }
-                  ]
-                }
-              },
-              "tf": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "namespaced": {
-                    "type": "boolean",
-                    "description": "Raw byte-identical passthrough to <ns>/tf[_static], frames ALWAYS untouched (decision 2026-08-14)."
-                  },
-                  "merged": {
-                    "type": "boolean"
-                  },
-                  "shared_frames": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    }
-                  },
-                  "max_bytes": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 1073741824,
-                    "description": "1.25.0 (schema 8, additive): the cap of the block's /tf and /tf_static lanes, validated like an entry's max_bytes; default 65536, within the default airlock.rt.max_frame_bytes, so the lanes' destination pumps are real-time eligible. A /tf frame above it is dropped at the source (dropped_size); a /tf_static aggregate above it is not shipped (tf_static_over_cap) and the previous one stays latched."
-                  },
-                  "frames": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": 64,
-                    "uniqueItems": true,
-                    "items": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 255,
-                      "pattern": "^[^/*?\\u0000][^*?\\u0000]*$"
-                    },
-                    "description": "1.30.0 (schema 9, additive): forward only these frames and every frame above them (their ancestors, learned from the live tree on /tf and /tf_static), in namespaced and merged mode. Exact source-world names, no globs. Unset forwards every frame. Shaping on the source half, not a security boundary."
-                  },
-                  "frame_max_hz": {
-                    "type": "number",
-                    "minimum": 0,
-                    "maximum": 10000,
-                    "description": "1.30.0 (schema 9, additive): at most this many dynamic transforms a second per child frame on each tf lane, so a slow frame is never starved by a fast one; /tf_static is not limited. 0 or unset: no cap."
-                  },
-                  "frame_prefix": {
-                    "type": "string",
-                    "maxLength": 255,
-                    "pattern": "^([^/\\u0000][^\\u0000]*)?$",
-                    "description": "1.30.0 (schema 9, additive): the prefix written before every rewritten frame name, exactly as given (write the separator: \"ursa/\" or \"ursa_\"); \"\" writes none. Unset: the direction namespace followed by '/'. With it set, merged mode and an entry's frame_prefix: true need no namespace."
-                  },
-                  "frame_rename": {
-                    "type": "object",
-                    "minProperties": 1,
-                    "maxProperties": 64,
-                    "additionalProperties": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 255,
-                      "pattern": "^[^/*?\\u0000][^*?\\u0000]*$"
-                    },
-                    "description": "1.30.0 (schema 9, additive): source frame -> new name, wherever the direction rewrites frames (the merged pair, a merged direction's stamped topics, frame_prefix: true lanes), before the prefix; never on the namespaced pair. Two keys with one value, or a value that is also a key, are refused."
-                  }
-                }
-              }
-            }
-          }
-        },
         "service_idle_s": {
           "type": "integer",
           "minimum": 0,
@@ -1215,8 +192,1319 @@
               "description": "The largest `max_bytes` a FIFO pump serves (its run per wake scales with the frame); a control lane above it runs without FIFO (`rt: ineligible:max_bytes` on its row, and `airlock check` warns). Default 65536."
             }
           }
+        },
+        "world": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,30}$",
+              "description": "Schema 12 (1.33.0 §1.1 row 2): this half's world. It names the node, the status, ledger, lock and metrics files, as a world name did in schema 11."
+            },
+            "env": {
+              "type": "object",
+              "description": "Launcher-only convenience; ignored by airlock_half (R1).",
+              "additionalProperties": {
+                "type": [
+                  "string",
+                  "number",
+                  "boolean"
+                ]
+              }
+            },
+            "diagnostics": {
+              "type": "boolean"
+            },
+            "protected": {
+              "type": "boolean",
+              "description": "Schema 11 (1.32.0, docs/2026-12-06-SPEC-1.32.0.md §1.1 row 2, §4): this world is defended against the other half; absent is `true`. A plain boolean. `airlock migrate` writes it on both worlds: `true` on the world `ipc.listener` names (the first world when the key is absent), `false` on the other. 1.32.0 slice B1 reads and reports it (the status's `world_protected` and `peer_world_protected`, check --plan's `worlds`); the defence follows it from the release's later slices."
+            },
+            "inbound_bytes_per_s": {
+              "type": "integer",
+              "minimum": 1048576,
+              "maximum": 1099511627776,
+              "description": "Schema 11 (1.32.0, §1.1 row 48): the aggregate budget of the topic lanes into this world, bytes per second; default 67108864 (64 MiB/s). Read only when the world is protected; service and action frames never pass it."
+            },
+            "security": {
+              "enum": [
+                "required",
+                "off",
+                "any"
+              ],
+              "description": "Schema 10 (1.31.0 A1): this world's security assertion; absent is `any`. `required`: the half refuses to start unless its process runs with enforced security and a valid identity sealed for this world, mechanism and domain (`airlock: refused: security.<id>: ...`, exit 2; `security.not_yet_valid` exits 5). `off`: the half refuses a process that carries security configuration (`security.off_but_configured`). `any`: the half starts either way and reports what it sees in the status's `security` block. Names no keystore, enclave or RMW: the mechanism stays in the process environment (R1). Read at start only: a reload that changes it is refused in place by that world's half and applied by the other."
+            },
+            "status_dir": {
+              "type": "string",
+              "pattern": "^/",
+              "description": "Schema 9 (1.26.0 SD7): where this world's half writes status_<world>.json, a directory of its own (created 0700 when missing; refused at start when another uid owns it or anyone else may read or write it). Default: ipc.dir. Start-only: a reload that changes it is refused in place. A reader of the status takes the path from here, never from the other half's status."
+            },
+            "forensics_dir": {
+              "type": "string",
+              "pattern": "^/",
+              "description": "Schema 9 (1.26.0 SD7): where this world's half writes its audit rings, black box, violation ring, api audit file and history ring, a directory of its own (the status_dir rules). Default: forensics.dir (the history ring then stays in ipc.dir). Start-only."
+            },
+            "metrics": {
+              "type": "object",
+              "description": "Schema 2 (M5): opt-in Prometheus /metrics endpoint served by this world's half. Airlock-pattern guidance: protected side only, bind localhost/robot-LAN.",
+              "required": [
+                "bind"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "bind": {
+                  "type": "string",
+                  "pattern": "^.+:[0-9]{1,5}$"
+                },
+                "allow_untrusted_bind": {
+                  "type": "boolean",
+                  "description": "Schema 6 (SPEC-HARDENING §7.2): permits a non-loopback /metrics bind on a half whose other world is protected (1.32.0 §4.2); without it such a bind is refused. Default false."
+                }
+              }
+            },
+            "api": {
+              "type": "object",
+              "description": "Schema 9 (1.26.0, docs/2026-10-17-SPEC-1.26.0.md Part A): the host request surface of this world's half, a local stream socket speaking newline-delimited JSON for host tooling. Absent, nothing listens. The half admits uid 0 and allow_uids to the whole block, its own uid to what the wall carries (unless trust_own_uid), and refuses every other uid before reading its request.",
+              "required": [
+                "socket"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "socket": {
+                  "type": "string",
+                  "pattern": "^/",
+                  "maxLength": 107,
+                  "description": "Required. An absolute path whose directory exists, is owned by this half's uid or root and is writable by nobody else; the half never creates it. Keep it out of ipc.dir on the half of a protected world (the other half shares that directory)."
+                },
+                "allow_uids": {
+                  "type": "array",
+                  "maxItems": 16,
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 4294967294
+                  },
+                  "description": "Uids admitted to the whole block beside 0."
+                },
+                "trust_own_uid": {
+                  "type": "boolean",
+                  "description": "Admit this half's own uid to the whole block (default false: the wall's scope only)."
+                },
+                "samples": {
+                  "anyOf": [
+                    {
+                      "const": "carried"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^/"
+                      }
+                    }
+                  ],
+                  "description": "carried (default): every topic this world's directions carry, and (1.27.0) every lane delivered into this world by its destination name; or a list of exact names: source names of lanes from this world, destination names (namespace and rename applied) of lanes into it."
+                },
+                "calls": {
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^/"
+                      },
+                      {
+                        "type": "object",
+                        "required": [
+                          "service",
+                          "request"
+                        ],
+                        "additionalProperties": false,
+                        "properties": {
+                          "service": {
+                            "type": "string",
+                            "pattern": "^/"
+                          },
+                          "request": {
+                            "type": "object",
+                            "description": "1.27.0: the fixed request (the request type's fields, {} for none): a host call may omit its request (this one is sent) or send one equal to it field for field; anything else is refused not_allowed."
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  "description": "Exact source names of services served in this world, or api.local.services names; since 1.27.0 an item may be {service, request} to fix the request a host call may send. Default: none (read-only)."
+                },
+                "retain": {
+                  "type": "array",
+                  "maxItems": 16,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^/[^*]*$"
+                  },
+                  "description": "1.26.1: exact topic entries of a direction from this world, and (1.27.0) the destination names of exact entries of a direction into it (each one a name `samples` admits, its max_bytes within max_raw_sample_bytes) that keep a standing reader for the half's life: a sample answers from its newest message (`retained: true`) instead of creating and removing a reader in the world each time, unless the request asks `fresh: true`. One endpoint per name. 1.28.0: also an api.local.topics name (typed and exact, as its entry declares it); every retained name is watchable (`watch`). Default: none."
+                },
+                "max_watchers": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 16,
+                  "description": "1.28.0 W3: the watch streams served at once, one of them reserved for uid 0 (a watch line hands its connection's slot of max_connections over to this pool). Default 4."
+                },
+                "max_watch_names": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 32,
+                  "description": "1.28.0 W3: the names one watch may carry. Default 8."
+                },
+                "max_goals": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 8,
+                  "description": "1.28.0 A1: the goal streams served at once, one of them reserved for uid 0 (an action_goal line hands its connection's slot of max_connections over to this pool; a goal never holds one of max_inflight). Default 2."
+                },
+                "actions_feedback_max_hz": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 20,
+                  "description": "1.28.0 A1: feedback lines a second per goal stream at most; newer feedback inside the window replaces the held one, the newest leaves at its end. Status transitions are never held back. Default 5."
+                },
+                "actions": {
+                  "type": "array",
+                  "maxItems": 16,
+                  "description": "1.28.0 A3: the actions the host may drive from this half, each served in THIS half's world: an exact action entry of a direction from this world (name it without type or purpose), or a local action the wall does not carry (type and purpose both required). An action delivered into this world from the other is refused (its server lives in the other world). Each answers uid 0 only unless its own allow_uids admits more; api.allow_uids and trust_own_uid never extend to actions. Not on a Humble half (refused by name). Default: none.",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "action",
+                      "max_duration_s"
+                    ],
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "pattern": "^/[^*]*$",
+                        "description": "The exact action name in this half's world."
+                      },
+                      "max_duration_s": {
+                        "type": "number",
+                        "minimum": 0.1,
+                        "maximum": 86400,
+                        "description": "REQUIRED, no default: the half cancels a host goal this long after it sent it and ends its stream `timeout`."
+                      },
+                      "accept_timeout_s": {
+                        "type": "number",
+                        "minimum": 0.1,
+                        "maximum": 60,
+                        "description": "The server must match and answer the goal within this. Default 5."
+                      },
+                      "timeout_s": {
+                        "type": "number",
+                        "minimum": 0.1,
+                        "maximum": 60,
+                        "description": "Bounds a cancel's response and the result after a terminal status. Default 2."
+                      },
+                      "lost_after_s": {
+                        "type": "number",
+                        "minimum": 1,
+                        "maximum": 600,
+                        "description": "A goal whose server matched nothing, or whose id left the status array, this long is `lost` and frees its slot. Default 10."
+                      },
+                      "allow_uids": {
+                        "type": "array",
+                        "maxItems": 16,
+                        "items": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "description": "Uids besides 0 that may drive the action (each must also reach the socket)."
+                      },
+                      "goal": {
+                        "type": "object",
+                        "description": "A fixed goal: a goal request may omit `goal` (this one is sent) or send one equal to it field for field; anything else is refused not_allowed. Exclusive with goal_constraints."
+                      },
+                      "goal_constraints": {
+                        "type": "object",
+                        "maxProperties": 32,
+                        "additionalProperties": {
+                          "type": [
+                            "string",
+                            "number",
+                            "boolean"
+                          ]
+                        },
+                        "description": "Field paths inside the goal (pose.header.frame_id) pinned to a scalar, checked after the encoder filled the goal; refused not_allowed naming the path. Exclusive with goal."
+                      },
+                      "type": {
+                        "type": "string",
+                        "pattern": "^[a-z][a-z0-9_]*/action/[A-Z][A-Za-z0-9]*$",
+                        "description": "A local action's type (pkg/action/Name)."
+                      },
+                      "purpose": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255,
+                        "description": "A local action's reason for the host to drive what the wall does not carry."
+                      }
+                    }
+                  }
+                },
+                "adapters": {
+                  "type": "array",
+                  "maxItems": 16,
+                  "description": "1.29.0 C12: the adapters you expect on this half's socket, each by the name its requests state (`adapter`), the uid its process runs as and why it is there. The block declares and matches; it grants nothing (a uid reaches the socket through allow_uids or trust_own_uid as before, and check warns when a declared uid is not admitted). The status's extensions[] reports each one connected, idle or absent, and doctor names a missing one without touching the half's health. Default: none.",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "name",
+                      "uid",
+                      "purpose"
+                    ],
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9_-]{1,32}$",
+                        "description": "The adapter's name, unique in the block."
+                      },
+                      "uid": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 4294967294,
+                        "description": "The uid its process runs as; a request naming the adapter from another uid is refused not_allowed and audited."
+                      },
+                      "purpose": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255,
+                        "description": "Why the adapter is attached (doctor prints it)."
+                      },
+                      "stale_s": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 86400,
+                        "description": "With no connection open and no request for this long, doctor warns extension.stale. Default 60."
+                      }
+                    }
+                  }
+                },
+                "readiness": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "1.29.0 C12: a readiness profile file (schema/readiness.schema.json; a relative path is the config file's directory's): the topics, services and actions an integration needs in this half's world. The half evaluates it read-only and reports readiness[] in status and doctor; it never gates a lane, a call or a goal. Re-read on SIGHUP. A profile that does not parse never takes the half down: it keeps the running profile (none at start) and reports readiness_error and doctor readiness.profile_invalid; check refuses the file. Default: none."
+                },
+                "watch": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "1.28.0 W1, W4, W5: the rates of the watch streams.",
+                  "properties": {
+                    "max_hz": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 50,
+                      "description": "Updates a second per watched name at most; newer takes inside the window replace the held one, the newest leaves at its end. Default 10."
+                    },
+                    "keepalive_s": {
+                      "type": "number",
+                      "minimum": 0.2,
+                      "maximum": 10,
+                      "description": "A keepalive line after this long without a line; a client that sees none for 3 x keepalive_s treats the half as gone, and a line the client leaves undrained that long closes its stream. Default 1."
+                    },
+                    "max_updates_per_s": {
+                      "type": "integer",
+                      "minimum": 10,
+                      "maximum": 2000,
+                      "description": "The updates the half renders a second across every watch (the thread also serves calls); over it, updates coalesce. Default 200."
+                    }
+                  }
+                },
+                "local": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "services": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "service",
+                          "type",
+                          "purpose"
+                        ],
+                        "additionalProperties": false,
+                        "properties": {
+                          "service": {
+                            "type": "string",
+                            "pattern": "^/"
+                          },
+                          "type": {
+                            "type": "string"
+                          },
+                          "timeout_s": {
+                            "type": "number"
+                          },
+                          "max_request_bytes": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "max_response_bytes": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "max_inflight": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 1024
+                          },
+                          "finite": {
+                            "type": "boolean"
+                          },
+                          "request": {
+                            "type": "object",
+                            "description": "1.27.0: the fixed request of this local service (see calls)."
+                          },
+                          "purpose": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 255,
+                            "description": "Why the host may reach a name the wall does not carry; doctor and the audit print it."
+                          }
+                        }
+                      }
+                    },
+                    "topics": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "topic",
+                          "type",
+                          "purpose"
+                        ],
+                        "additionalProperties": false,
+                        "properties": {
+                          "topic": {
+                            "type": "string",
+                            "pattern": "^/"
+                          },
+                          "type": {
+                            "type": "string"
+                          },
+                          "max_bytes": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "purpose": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 255,
+                            "description": "Why the host may reach a name the wall does not carry; doctor and the audit print it."
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "description": "Names the wall does not carry that the host may call or sample, never advertised to the peer."
+                },
+                "max_connections": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 16
+                },
+                "max_inflight": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 8
+                },
+                "max_request_bytes": {
+                  "type": "integer",
+                  "minimum": 1024,
+                  "maximum": 1048576
+                },
+                "max_sample_bytes": {
+                  "type": "integer",
+                  "minimum": 4096,
+                  "maximum": 16777216
+                },
+                "max_raw_sample_bytes": {
+                  "type": "integer",
+                  "minimum": 4096,
+                  "maximum": 67108864
+                },
+                "rate": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "samples": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "per_s": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 1000
+                        },
+                        "burst": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 1000
+                        }
+                      }
+                    },
+                    "calls": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "per_s": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 1000
+                        },
+                        "burst": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 1000
+                        }
+                      }
+                    },
+                    "graph": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "per_s": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 1000
+                        },
+                        "burst": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 1000
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "description": "Schema 12 (1.33.0 §1.1 row 2): this half's world, the keys of schema 11's `worlds.<name>` and its name."
+        },
+        "peer": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name"
+          ],
+          "description": "Schema 12 (1.33.0 §1.1 row 3): the one peer world this half pairs with.",
+          "properties": {
+            "name": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,30}$",
+              "description": "The world name this half expects in its peer's HELLO; another is refused `peer_world`."
+            }
+          }
+        },
+        "export": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "description": "Schema 12 (1.33.0 §1.1 row 4, §3): what this world offers to the peer. Deny by default: an absent block offers nothing. Exact entries are offered from the session's start (standing offers, L4); a glob's matches when their sources are discovered. Exact entries decide before globs, in file order (L5). In a protected world's file a served service or action is under the floor (P3): an exact entry declares `type`, a glob sets `max_matches`.",
+          "properties": {
+            "namespace": {
+              "type": "string",
+              "description": "Schema 12 (1.33.0 W3): a prefix taken off every source's name to make its wire name, so a file can offer `/panther_1234/cmd_vel` as `/cmd_vel`. A source outside it keeps its name. Never sent; the importer maps a wire name with its own import.namespace."
+            },
+            "topics": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "topic"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "topic": {
+                    "type": "string",
+                    "pattern": "^/"
+                  },
+                  "type": {
+                    "type": "string",
+                    "maxLength": 159,
+                    "pattern": "^[a-z][a-z0-9_]*/(msg|srv|action)/[A-Z][A-Za-z0-9_]*$"
+                  },
+                  "types": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9_]*/msg/[A-Z][A-Za-z0-9]*$"
+                    },
+                    "description": "Schema 6 (SPEC-HARDENING §4): the types a GLOB entry may carry; required on a glob into a protected world."
+                  },
+                  "as": {
+                    "type": "string",
+                    "description": "Schema 12 (1.33.0 W3), an exact export entry only: the wire name the source is offered under, in place of its own name (less export.namespace). A valid absolute ROS name; never on a glob. What carries a rename of a built-in that enters the peer's world."
+                  },
+                  "max_bytes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1073741824
+                  },
+                  "max_hz": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 10000,
+                    "description": "0 = unlimited. `max_hz` limits the lane, not each publisher: every publisher of the topic shares the one budget, so two command sources at 30 Hz on a lane capped at 50 Hz lose frames, and two sources publishing in phase can lose one of them entirely. Set `max_hz` for the sum of the sources, or give each source its own topic."
+                  },
+                  "max_bytes_per_s": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1073741824,
+                    "not": {
+                      "exclusiveMinimum": 0,
+                      "exclusiveMaximum": 65536
+                    },
+                    "description": "Schema 8 (1.25.0 SD25): the lane's byte cap per second; 0 = unlimited, else at least 65536. Unset: airlock.bulk_max_bytes_per_s for a bulk lane, unlimited otherwise. A token bucket at the source holding max(max_bytes, cap / 4), so one sample at the entry's size always fits; above the cap the newest sample is kept and the older ones are counted `dropped_cap`. Hitless on reload."
+                  },
+                  "class": {
+                    "enum": [
+                      "control",
+                      "normal",
+                      "bulk"
+                    ],
+                    "description": "Schema 8 (1.25.0 SD24): the lane's class, over the rules (unset: control for /tf, /tf_static and a protected entry; by an explicit `max_bytes`, bulk at or above airlock.bulk_threshold_bytes and normal below it; else bulk by the bulk type list; else normal, promoted live to bulk past the threshold). `control` is never promoted; `bulk` runs on the bulk executor at nice +10 under the byte cap. Not valid on a service or action entry (always control)."
+                  },
+                  "convert": {
+                    "enum": [
+                      "auto",
+                      "explicit",
+                      "deny"
+                    ],
+                    "description": "Schema 5 (SPEC-CROSS-RELEASE §5.2, D8): what the conversion owner may do when the two halves hold different definitions of this type. auto (the default) plans field-level conversion; explicit (the default when protected) requires every dropped, defaulted or widened field to be acknowledged by a rule in type_map.d/; deny refuses any mismatch."
+                  },
+                  "qos": {
+                    "$ref": "#/$defs/qos"
+                  },
+                  "qos_in": {
+                    "$ref": "#/$defs/qos"
+                  },
+                  "protected": {
+                    "type": "boolean",
+                    "description": "Schema 3: arms the SPEC §3.6 reload guard — a reload that drops, shadows, moves or unprotects this entry is rejected in place by the running halves (defense in depth below the cockpit agent). Not valid on glob entries or overlay leases."
+                  },
+                  "provenance": {
+                    "enum": [
+                      "base",
+                      "concern",
+                      "overlay"
+                    ],
+                    "description": "Schema 3: renderer-written origin annotation (base config / agent concern / /run overlay), semantically inert for bridging — echoed into status_<world>.json per lane."
+                  },
+                  "expires": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Schemas 3-5: overlay lease expiry, echoed verbatim; the engine never acts on it (requires provenance: overlay). Schema 6 (SPEC-DX §3.4): a strict RFC 3339 instant with a zone that the engine ACTS on — both halves stop bridging the entry at the deadline (the earlier of their monotonic and wall clocks), inert while the kernel clock is unsynchronised, inert across restarts once passed, and a deadline more than 7 days ahead is refused by airlock check. Any provenance; never with protected; outside the reload fingerprint (confirming is hitless)."
+                  },
+                  "allow_reserved": {
+                    "type": "boolean",
+                    "description": "Schema 6 (SPEC-HARDENING §7.1): lets an exact entry publish a reserved destination (/clock, /parameter_events, /rosout, a hidden name); refused without it. Not valid on globs."
+                  }
+                }
+              }
+            },
+            "services": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "service"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "service": {
+                    "type": "string",
+                    "description": "The source-world service name, or (schema 7, DS2) a segment glob over the service name: a glob takes no `type` (types are discovered; list the allowed ones under `types`), cannot `rename`, be `protected` or `allow_reserved`, and needs `timeout_s` >= 0.5. A pattern without a leading '/' reads as '/pattern'."
+                  },
+                  "type": {
+                    "type": "string",
+                    "maxLength": 159,
+                    "description": "Required on an exact entry; refused on a glob."
+                  },
+                  "types": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "maxLength": 159
+                    },
+                    "description": "Schema 7, a glob only: the pkg/srv/Name types it may carry; required on a glob into a protected world."
+                  },
+                  "as": {
+                    "type": "string",
+                    "description": "Schema 12 (1.33.0 W3), an exact export entry only: the wire name the source is offered under, in place of its own name (less export.namespace). A valid absolute ROS name; never on a glob. What carries a rename of a built-in that enters the peer's world."
+                  },
+                  "timeout_s": {
+                    "type": "number",
+                    "minimum": 0.001,
+                    "maximum": 3600
+                  },
+                  "max_request_bytes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1073741824
+                  },
+                  "max_response_bytes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1073741824,
+                    "description": "Schema 7 (DS1): the largest serialized response the lane carries (the response channel's slot); default the entry's max_request_bytes. Before schema 7 every service reserved a fixed 10 MiB."
+                  },
+                  "max_inflight": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1024,
+                    "description": "Schema 6 (SPEC-HARDENING §3.4): requests in flight per service (default 8 since 1.24.0, 32 before); past it a request is answered at once with a marked busy reply, by the caller's half first. Since 1.24.0 it also sizes both of the lane's channels: max(queue_depth, max_inflight) + 3 slots each (services at scale §3.2)."
+                  },
+                  "max_matches": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535,
+                    "description": "Schema 7, a glob only: the most service names it carries at once; required on a glob into a protected world, whose max_matches is reserved out of the glob share of max_lanes."
+                  },
+                  "finite": {
+                    "type": "boolean",
+                    "description": "Schema 6 (SPEC-HARDENING §4): on an entry into the listener's world, drop a frame carrying a non-finite float (default true)."
+                  },
+                  "convert": {
+                    "enum": [
+                      "auto",
+                      "explicit",
+                      "deny"
+                    ],
+                    "description": "Schema 5 (SPEC-CROSS-RELEASE §5.2, D23): services default to explicit — a drifted request or response converts only where a rule acknowledges each dropped or defaulted field."
+                  },
+                  "protected": {
+                    "type": "boolean"
+                  },
+                  "provenance": {
+                    "enum": [
+                      "base",
+                      "concern",
+                      "overlay"
+                    ]
+                  },
+                  "expires": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "See the topic entry's expires."
+                  },
+                  "allow_reserved": {
+                    "type": "boolean",
+                    "description": "Schema 6: lets the entry expose a hidden name."
+                  }
+                }
+              }
+            },
+            "actions": {
+              "type": "array",
+              "description": "Reserved at M1 (free_fleet spike): bridged from M3 as genuine namespaced action servers with the exact _action/* hidden entities.",
+              "items": {
+                "type": "object",
+                "required": [
+                  "action"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "description": "The action name, or (schema 7, DS2) a segment glob over the action name (never its parts): an action matches only when all five parts exist with one type."
+                  },
+                  "type": {
+                    "type": "string"
+                  },
+                  "types": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "maxLength": 159
+                    },
+                    "description": "Schema 7, a glob only: the pkg/action/Name types it may carry."
+                  },
+                  "as": {
+                    "type": "string",
+                    "description": "Schema 12 (1.33.0 W3), an exact export entry only: the wire name the source is offered under, in place of its own name (less export.namespace). A valid absolute ROS name; never on a glob. What carries a rename of a built-in that enters the peer's world."
+                  },
+                  "timeout_s": {
+                    "type": "number",
+                    "minimum": 0.001,
+                    "maximum": 3600
+                  },
+                  "max_response_bytes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1073741824,
+                    "description": "Schema 7: the get_result and send_goal response cap (default 65536, the part caps); cancel_goal keeps 4096 both ways."
+                  },
+                  "max_matches": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535,
+                    "description": "Schema 7, a glob only: the most action names it carries (each holds 5 lanes)."
+                  },
+                  "finite": {
+                    "type": "boolean",
+                    "description": "Schema 6 (SPEC-HARDENING §4): on an entry into the listener's world, drop a frame carrying a non-finite float (default true)."
+                  },
+                  "convert": {
+                    "enum": [
+                      "auto",
+                      "explicit",
+                      "deny"
+                    ],
+                    "description": "Schema 5 (SPEC-CROSS-RELEASE §5.2, D23): propagated onto the action's five parts; every part defaults to explicit."
+                  },
+                  "protected": {
+                    "type": "boolean"
+                  },
+                  "provenance": {
+                    "enum": [
+                      "base",
+                      "concern",
+                      "overlay"
+                    ]
+                  },
+                  "expires": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "See the topic entry's expires; propagated onto the action's five parts."
+                  }
+                }
+              }
+            },
+            "tf": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "frames": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 64,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255,
+                    "pattern": "^[^/*?\\u0000][^*?\\u0000]*$"
+                  },
+                  "description": "1.30.0 (schema 9, additive): forward only these frames and every frame above them (their ancestors, learned from the live tree on /tf and /tf_static), in namespaced and merged mode. Exact source-world names, no globs. Unset forwards every frame. Shaping on the source half, not a security boundary."
+                },
+                "frame_max_hz": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 10000,
+                  "description": "1.30.0 (schema 9, additive): at most this many dynamic transforms a second per child frame on each tf lane, so a slow frame is never starved by a fast one; /tf_static is not limited. 0 or unset: no cap."
+                },
+                "max_bytes": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1073741824,
+                  "description": "1.25.0 (schema 8, additive): the cap of the block's /tf and /tf_static lanes, validated like an entry's max_bytes; default 65536, within the default airlock.rt.max_frame_bytes, so the lanes' destination pumps are real-time eligible. A /tf frame above it is dropped at the source (dropped_size); a /tf_static aggregate above it is not shipped (tf_static_over_cap) and the previous one stays latched."
+                }
+              },
+              "description": "Schema 12 (1.33.0 W4): a block here, an empty map included, offers /tf and /tf_static; the source-side filter (frames, frame_max_hz) and the cap (max_bytes, a shared term) are its keys. The modes (namespaced, merged) are the importer's."
+            },
+            "audit": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "description": "Schema 2 (M5): presence enables the inbound audit ring for this direction, written by its SOURCE half under its forensics directory. Five record classes (schema/audit_record.schema.json): allowlisted per-message with sender GID, denied-name discovery events and over-cap drops on this direction's topics, and (1.31.0 C2) a `call` or `goal` record for every bridged service call and action goal or cancel that a caller in this direction's `from` world sends through the half, whichever direction's services or actions bridge it. Every record carries IEC 62443-4-2 CR 2.8's category, event id and result; on a secured DDS world a record names the sender's certificate where the half can tell (`subject`, `subject_source`).",
+              "additionalProperties": false,
+              "properties": {
+                "ring_bytes": {
+                  "type": "integer",
+                  "minimum": 65536,
+                  "maximum": 1073741824
+                }
+              }
+            },
+            "exclude": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^((topic|service|action):)?(/|\\*\\*|@)"
+              },
+              "description": "Patterns (segment globs), exact names and @preset references subtracted from this direction's globs. Schema 7 (DS3, DS11): an item may name its kind (`topic:`, `service:`, `action:`); a bare item applies to every kind. An exact entry is never excluded. Both halves apply it. Presets come from share/ros2_airlock/presets.d and <config dir>/presets.d (@ros-noise, @debug, @lifecycle ship with the engine)."
+            },
+            "max_offers": {
+              "type": "integer",
+              "minimum": 16,
+              "maximum": 65536,
+              "description": "Schema 12 (1.33.0 rows 11 and 53): on export, how many glob matches this half offers at one time (exact entries are always offered and do not count); on import, how many offers the half keeps in its catalog. Default 4096. Base file only: a fragment that states it is skipped (invalid)."
+            }
+          }
+        },
+        "import": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "description": "Schema 12 (1.33.0 §1.1 row 4, §3): what this world takes from the peer, by wire name. Deny by default: an absent block accepts nothing. A lane exists when the peer's file offers a name and this block accepts it (L1, L2). Into a protected world every entry is under the floor (P2): an exact topic declares `type`, a glob lists `types` (a service or action glob also `max_matches`), an open glob needs `allow_open_inbound`.",
+          "properties": {
+            "namespace": {
+              "type": "string",
+              "pattern": "^$|^/[A-Za-z0-9_/]*[A-Za-z0-9_]$",
+              "description": "Schema 12 (1.33.0 W2): the prefix this world publishes an accepted wire name under (the schema 11 direction namespace, on the receiving side). Never sent."
+            },
+            "topics": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "topic"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "topic": {
+                    "type": "string",
+                    "pattern": "^/"
+                  },
+                  "type": {
+                    "type": "string",
+                    "maxLength": 159,
+                    "pattern": "^[a-z][a-z0-9_]*/(msg|srv|action)/[A-Z][A-Za-z0-9_]*$"
+                  },
+                  "types": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9_]*/msg/[A-Z][A-Za-z0-9]*$"
+                    },
+                    "description": "Schema 6 (SPEC-HARDENING §4): the types a GLOB entry may carry; required on a glob into a protected world."
+                  },
+                  "rename": {
+                    "type": "string",
+                    "pattern": "^/"
+                  },
+                  "absolute": {
+                    "type": "boolean",
+                    "description": "1.30.0 (I2): the direction namespace is not applied to this entry's destination, which is then the rename, the prefix-mapped name or the source name. An absolute /tf or /tf_static is refused (the tf block's pair). Default false."
+                  },
+                  "rename_prefix": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "minProperties": 1,
+                    "description": "1.30.0 (I3), a glob only: a match <strip><rest> is exposed as <add><rest> (under the namespace unless absolute). `strip` is whole segments at the start of the glob's text before its first wildcard; either part may be omitted, not both. Two globs of one direction whose destination prefixes overlap under different maps are refused (rename.ambiguous).",
+                    "properties": {
+                      "strip": {
+                        "type": "string",
+                        "pattern": "^/"
+                      },
+                      "add": {
+                        "type": "string",
+                        "pattern": "^/"
+                      }
+                    }
+                  },
+                  "activation": {
+                    "enum": [
+                      "lazy",
+                      "always"
+                    ]
+                  },
+                  "max_bytes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1073741824
+                  },
+                  "max_hz": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 10000,
+                    "description": "0 = unlimited. `max_hz` limits the lane, not each publisher: every publisher of the topic shares the one budget, so two command sources at 30 Hz on a lane capped at 50 Hz lose frames, and two sources publishing in phase can lose one of them entirely. Set `max_hz` for the sum of the sources, or give each source its own topic."
+                  },
+                  "max_bytes_per_s": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1073741824,
+                    "not": {
+                      "exclusiveMinimum": 0,
+                      "exclusiveMaximum": 65536
+                    },
+                    "description": "Schema 8 (1.25.0 SD25): the lane's byte cap per second; 0 = unlimited, else at least 65536. Unset: airlock.bulk_max_bytes_per_s for a bulk lane, unlimited otherwise. A token bucket at the source holding max(max_bytes, cap / 4), so one sample at the entry's size always fits; above the cap the newest sample is kept and the older ones are counted `dropped_cap`. Hitless on reload."
+                  },
+                  "class": {
+                    "enum": [
+                      "control",
+                      "normal",
+                      "bulk"
+                    ],
+                    "description": "Schema 8 (1.25.0 SD24): the lane's class, over the rules (unset: control for /tf, /tf_static and a protected entry; by an explicit `max_bytes`, bulk at or above airlock.bulk_threshold_bytes and normal below it; else bulk by the bulk type list; else normal, promoted live to bulk past the threshold). `control` is never promoted; `bulk` runs on the bulk executor at nice +10 under the byte cap. Not valid on a service or action entry (always control)."
+                  },
+                  "convert": {
+                    "enum": [
+                      "auto",
+                      "explicit",
+                      "deny"
+                    ],
+                    "description": "Schema 5 (SPEC-CROSS-RELEASE §5.2, D8): what the conversion owner may do when the two halves hold different definitions of this type. auto (the default) plans field-level conversion; explicit (the default when protected) requires every dropped, defaulted or widened field to be acknowledged by a rule in type_map.d/; deny refuses any mismatch."
+                  },
+                  "qos_out": {
+                    "$ref": "#/$defs/qos"
+                  },
+                  "deadman": {
+                    "type": "object",
+                    "description": "Schema 2 (M5): destination-half watchdog — from `ms` after the last admitted message, republish the neutral payload at `hz` until the stream resumes. Typed non-glob entries only.",
+                    "required": [
+                      "ms"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "ms": {
+                        "type": "integer",
+                        "minimum": 10,
+                        "maximum": 60000
+                      },
+                      "hz": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "maximum": 100
+                      },
+                      "neutral": {
+                        "type": "object",
+                        "description": "YAML field map converted to the topic's type via introspection; unset fields zero-initialized; omitted = all-zeros message."
+                      }
+                    }
+                  },
+                  "finite": {
+                    "type": "boolean",
+                    "description": "Schema 6 (SPEC-HARDENING §4): on an entry into the listener's world, drop a frame carrying a non-finite float (default true)."
+                  },
+                  "record": {
+                    "type": "boolean",
+                    "description": "Schema 2 (M5): black-box rosbag2 of post-enforcement admitted traffic, written by the destination half; bounded by forensics.bag_max_bytes."
+                  },
+                  "frame_prefix": {
+                    "type": "boolean",
+                    "description": "Schema 3 (R6): opt-in per-lane frame rewrite on republish - header.frame_id (and child_frame_id where the type carries one, e.g. nav_msgs/Odometry) prefixed with the direction namespace, exactly the tf.merged rewrite scoped to this entry. Requires a direction namespace; honors tf.shared_frames; empty frames stay untouched; frameless types no-op."
+                  },
+                  "protected": {
+                    "type": "boolean",
+                    "description": "Schema 3: arms the SPEC §3.6 reload guard — a reload that drops, shadows, moves or unprotects this entry is rejected in place by the running halves (defense in depth below the cockpit agent). Not valid on glob entries or overlay leases."
+                  },
+                  "provenance": {
+                    "enum": [
+                      "base",
+                      "concern",
+                      "overlay"
+                    ],
+                    "description": "Schema 3: renderer-written origin annotation (base config / agent concern / /run overlay), semantically inert for bridging — echoed into status_<world>.json per lane."
+                  },
+                  "expires": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Schemas 3-5: overlay lease expiry, echoed verbatim; the engine never acts on it (requires provenance: overlay). Schema 6 (SPEC-DX §3.4): a strict RFC 3339 instant with a zone that the engine ACTS on — both halves stop bridging the entry at the deadline (the earlier of their monotonic and wall clocks), inert while the kernel clock is unsynchronised, inert across restarts once passed, and a deadline more than 7 days ahead is refused by airlock check. Any provenance; never with protected; outside the reload fingerprint (confirming is hitless)."
+                  },
+                  "allow_reserved": {
+                    "type": "boolean",
+                    "description": "Schema 6 (SPEC-HARDENING §7.1): lets an exact entry publish a reserved destination (/clock, /parameter_events, /rosout, a hidden name); refused without it. Not valid on globs."
+                  }
+                }
+              }
+            },
+            "services": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "service"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "service": {
+                    "type": "string",
+                    "description": "The source-world service name, or (schema 7, DS2) a segment glob over the service name: a glob takes no `type` (types are discovered; list the allowed ones under `types`), cannot `rename`, be `protected` or `allow_reserved`, and needs `timeout_s` >= 0.5. A pattern without a leading '/' reads as '/pattern'."
+                  },
+                  "type": {
+                    "type": "string",
+                    "maxLength": 159,
+                    "description": "Required on an exact entry; refused on a glob."
+                  },
+                  "types": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "maxLength": 159
+                    },
+                    "description": "Schema 7, a glob only: the pkg/srv/Name types it may carry; required on a glob into a protected world."
+                  },
+                  "rename": {
+                    "type": "string",
+                    "pattern": "^/",
+                    "description": "Schema 3: destination-world exposed name before the namespace prefix (the topic-rename twin) - the service appears in the `to` world as namespace + rename. Exposed names must be unique within a direction."
+                  },
+                  "absolute": {
+                    "type": "boolean",
+                    "description": "1.30.0 (I2): see the topic entry's absolute."
+                  },
+                  "rename_prefix": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "minProperties": 1,
+                    "description": "1.30.0 (I3), a glob only: see the topic entry's rename_prefix.",
+                    "properties": {
+                      "strip": {
+                        "type": "string",
+                        "pattern": "^/"
+                      },
+                      "add": {
+                        "type": "string",
+                        "pattern": "^/"
+                      }
+                    }
+                  },
+                  "timeout_s": {
+                    "type": "number",
+                    "minimum": 0.001,
+                    "maximum": 3600
+                  },
+                  "max_request_bytes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1073741824
+                  },
+                  "max_response_bytes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1073741824,
+                    "description": "Schema 7 (DS1): the largest serialized response the lane carries (the response channel's slot); default the entry's max_request_bytes. Before schema 7 every service reserved a fixed 10 MiB."
+                  },
+                  "max_inflight": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1024,
+                    "description": "Schema 6 (SPEC-HARDENING §3.4): requests in flight per service (default 8 since 1.24.0, 32 before); past it a request is answered at once with a marked busy reply, by the caller's half first. Since 1.24.0 it also sizes both of the lane's channels: max(queue_depth, max_inflight) + 3 slots each (services at scale §3.2)."
+                  },
+                  "max_matches": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535,
+                    "description": "Schema 7, a glob only: the most service names it carries at once; required on a glob into a protected world, whose max_matches is reserved out of the glob share of max_lanes."
+                  },
+                  "finite": {
+                    "type": "boolean",
+                    "description": "Schema 6 (SPEC-HARDENING §4): on an entry into the listener's world, drop a frame carrying a non-finite float (default true)."
+                  },
+                  "convert": {
+                    "enum": [
+                      "auto",
+                      "explicit",
+                      "deny"
+                    ],
+                    "description": "Schema 5 (SPEC-CROSS-RELEASE §5.2, D23): services default to explicit — a drifted request or response converts only where a rule acknowledges each dropped or defaulted field."
+                  },
+                  "protected": {
+                    "type": "boolean"
+                  },
+                  "provenance": {
+                    "enum": [
+                      "base",
+                      "concern",
+                      "overlay"
+                    ]
+                  },
+                  "expires": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "See the topic entry's expires."
+                  },
+                  "allow_reserved": {
+                    "type": "boolean",
+                    "description": "Schema 6: lets the entry expose a hidden name."
+                  }
+                }
+              }
+            },
+            "actions": {
+              "type": "array",
+              "description": "Reserved at M1 (free_fleet spike): bridged from M3 as genuine namespaced action servers with the exact _action/* hidden entities.",
+              "items": {
+                "type": "object",
+                "required": [
+                  "action"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "description": "The action name, or (schema 7, DS2) a segment glob over the action name (never its parts): an action matches only when all five parts exist with one type."
+                  },
+                  "type": {
+                    "type": "string"
+                  },
+                  "types": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "maxLength": 159
+                    },
+                    "description": "Schema 7, a glob only: the pkg/action/Name types it may carry."
+                  },
+                  "rename": {
+                    "type": "string",
+                    "pattern": "^/",
+                    "description": "1.30.0 (I1), an exact entry only: the action's destination name before the namespace; its five parts follow it (<rename>/_action/send_goal, get_result, cancel_goal, feedback, status). A glob cannot rename (it takes rename_prefix)."
+                  },
+                  "absolute": {
+                    "type": "boolean",
+                    "description": "1.30.0 (I2): see the topic entry's absolute; the five parts follow."
+                  },
+                  "rename_prefix": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "minProperties": 1,
+                    "description": "1.30.0 (I3), a glob only: see the topic entry's rename_prefix; the action's name is mapped and its five parts follow.",
+                    "properties": {
+                      "strip": {
+                        "type": "string",
+                        "pattern": "^/"
+                      },
+                      "add": {
+                        "type": "string",
+                        "pattern": "^/"
+                      }
+                    }
+                  },
+                  "timeout_s": {
+                    "type": "number",
+                    "minimum": 0.001,
+                    "maximum": 3600
+                  },
+                  "max_response_bytes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1073741824,
+                    "description": "Schema 7: the get_result and send_goal response cap (default 65536, the part caps); cancel_goal keeps 4096 both ways."
+                  },
+                  "max_matches": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535,
+                    "description": "Schema 7, a glob only: the most action names it carries (each holds 5 lanes)."
+                  },
+                  "finite": {
+                    "type": "boolean",
+                    "description": "Schema 6 (SPEC-HARDENING §4): on an entry into the listener's world, drop a frame carrying a non-finite float (default true)."
+                  },
+                  "convert": {
+                    "enum": [
+                      "auto",
+                      "explicit",
+                      "deny"
+                    ],
+                    "description": "Schema 5 (SPEC-CROSS-RELEASE §5.2, D23): propagated onto the action's five parts; every part defaults to explicit."
+                  },
+                  "protected": {
+                    "type": "boolean"
+                  },
+                  "provenance": {
+                    "enum": [
+                      "base",
+                      "concern",
+                      "overlay"
+                    ]
+                  },
+                  "expires": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "See the topic entry's expires; propagated onto the action's five parts."
+                  }
+                }
+              }
+            },
+            "tf": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "namespaced": {
+                  "type": "boolean",
+                  "description": "Raw byte-identical passthrough to <ns>/tf[_static], frames ALWAYS untouched (decision 2026-08-14)."
+                },
+                "merged": {
+                  "type": "boolean"
+                },
+                "shared_frames": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "max_bytes": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1073741824,
+                  "description": "1.25.0 (schema 8, additive): the cap of the block's /tf and /tf_static lanes, validated like an entry's max_bytes; default 65536, within the default airlock.rt.max_frame_bytes, so the lanes' destination pumps are real-time eligible. A /tf frame above it is dropped at the source (dropped_size); a /tf_static aggregate above it is not shipped (tf_static_over_cap) and the previous one stays latched."
+                },
+                "frame_prefix": {
+                  "type": "string",
+                  "maxLength": 255,
+                  "pattern": "^([^/\\u0000][^\\u0000]*)?$",
+                  "description": "1.30.0 (schema 9, additive): the prefix written before every rewritten frame name, exactly as given (write the separator: \"ursa/\" or \"ursa_\"); \"\" writes none. Unset: the direction namespace followed by '/'. With it set, merged mode and an entry's frame_prefix: true need no namespace."
+                },
+                "frame_rename": {
+                  "type": "object",
+                  "minProperties": 1,
+                  "maxProperties": 64,
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255,
+                    "pattern": "^[^/*?\\u0000][^*?\\u0000]*$"
+                  },
+                  "description": "1.30.0 (schema 9, additive): source frame -> new name, wherever the direction rewrites frames (the merged pair, a merged direction's stamped topics, frame_prefix: true lanes), before the prefix; never on the namespaced pair. Two keys with one value, or a value that is also a key, are refused."
+                }
+              },
+              "description": "Schema 12 (1.33.0 W4): the modes in which this world takes the peer's /tf and /tf_static (namespaced, merged: each accepts both wire names) and the destination-side keys."
+            },
+            "exclude": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^((topic|service|action):)?(/|\\*\\*|@)"
+              },
+              "description": "Patterns (segment globs), exact names and @preset references subtracted from this direction's globs. Schema 7 (DS3, DS11): an item may name its kind (`topic:`, `service:`, `action:`); a bare item applies to every kind. An exact entry is never excluded. Both halves apply it. Presets come from share/ros2_airlock/presets.d and <config dir>/presets.d (@ros-noise, @debug, @lifecycle ship with the engine)."
+            },
+            "allow_open_inbound": {
+              "type": "boolean",
+              "description": "Schema 6 (SPEC-DX §3.3): permits a glob with no literal segment (/**, /*) on a direction into a protected world; refused without it."
+            },
+            "max_offers": {
+              "type": "integer",
+              "minimum": 16,
+              "maximum": 65536,
+              "description": "Schema 12 (1.33.0 rows 11 and 53): on export, how many glob matches this half offers at one time (exact entries are always offered and do not count); on import, how many offers the half keeps in its catalog. Default 4096. Base file only: a fragment that states it is skipped (invalid)."
+            }
+          }
         }
-      }
+      },
+      "description": "Schema 12 (docs/2026-12-08-SPEC-1.33.0.md): one file per half. `world` is this half's world, `peer` the other, `export` what this world offers and `import` what it takes; a lane exists when the exporter's file offers it and the importer's accepts it, and a term both state is the stricter of the two."
     }
   },
   "$defs": {

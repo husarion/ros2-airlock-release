@@ -6,22 +6,21 @@ The airlock ships one image and one deb per release, all built from one engine v
 
 | Release | Docker image | Deb |
 | -- | -- | -- |
-| Jazzy | `husarion/ros2-airlock:1.32.0-jazzy` (also `:latest-jazzy`) | `ros-jazzy-ros2-airlock` |
-| Humble | `husarion/ros2-airlock:1.32.0-humble` | `ros-humble-ros2-airlock` |
-| Lyrical | `husarion/ros2-airlock:1.32.0-lyrical` | `ros-lyrical-ros2-airlock` |
+| Jazzy | `husarion/ros2-airlock:1.33.0-jazzy` (also `:latest-jazzy`) | `ros-jazzy-ros2-airlock` |
+| Humble | `husarion/ros2-airlock:1.33.0-humble` | `ros-humble-ros2-airlock` |
+| Lyrical | `husarion/ros2-airlock:1.33.0-lyrical` | `ros-lyrical-ros2-airlock` |
 
-A cross-release pair is two containers from two of these images, sharing an IPC namespace and a volume. Save the config from [Bridge your first topic](bridge-your-first-topic.md) as `airlock.yaml` with one more topic, the one whose definition changed on Lyrical:
+A cross-release pair is two containers from two of these images, sharing an IPC namespace and a volume. Save the two files from [Bridge your first topic](bridge-your-first-topic.md) as `embedded.yaml` and `application.yaml`, each with one more topic, the one whose definition changed on Lyrical. In `embedded.yaml`'s `export.topics` and in `application.yaml`'s `import.topics`:
 
 ```yaml
-      topics:
-        - topic: /chatter
-          type: std_msgs/msg/String
-          max_bytes: 65536
-          max_hz: 50
-        - topic: /transition_event
-          type: lifecycle_msgs/msg/TransitionEvent
-          max_bytes: 4096
-          max_hz: 50
+      - topic: /chatter
+        type: std_msgs/msg/String
+        max_bytes: 65536
+        max_hz: 50
+      - topic: /transition_event
+        type: lifecycle_msgs/msg/TransitionEvent
+        max_bytes: 4096
+        max_hz: 50
 ```
 
 Then this `compose.yaml` beside it runs a Jazzy embedded world (domain 17) and a Lyrical application world (domain 18) on one machine:
@@ -38,31 +37,31 @@ services:
     shm_size: 512mb
 
   airlock_embedded:                # the robot's release
-    image: husarion/ros2-airlock:1.32.0-jazzy
+    image: husarion/ros2-airlock:1.33.0-jazzy
     ipc: service:anchor
     environment: { RMW_IMPLEMENTATION: rmw_fastrtps_cpp, ROS_DOMAIN_ID: "17" }
     volumes:
-      - ./airlock.yaml:/etc/airlock/airlock.yaml:ro
+      - ./embedded.yaml:/etc/airlock/embedded.yaml:ro
       - airlock_ipc:/tmp/airlock
-    command: ["bash", "-c", "source /opt/ros/$$ROS_DISTRO/setup.bash && exec /opt/ros2_airlock/lib/ros2_airlock/airlock_half --world embedded -c /etc/airlock/airlock.yaml"]
+    command: ["bash", "-c", "source /opt/ros/$$ROS_DISTRO/setup.bash && exec /opt/ros2_airlock/lib/ros2_airlock/airlock_half -c /etc/airlock/embedded.yaml"]
 
   airlock_application:                # the fleet's release
-    image: husarion/ros2-airlock:1.32.0-lyrical
+    image: husarion/ros2-airlock:1.33.0-lyrical
     ipc: service:anchor
     environment: { RMW_IMPLEMENTATION: rmw_fastrtps_cpp, ROS_DOMAIN_ID: "18" }
     volumes:
-      - ./airlock.yaml:/etc/airlock/airlock.yaml:ro
+      - ./application.yaml:/etc/airlock/application.yaml:ro
       - airlock_ipc:/tmp/airlock
-    command: ["bash", "-c", "source /opt/ros/$$ROS_DISTRO/setup.bash && exec /opt/ros2_airlock/lib/ros2_airlock/airlock_half --world application -c /etc/airlock/airlock.yaml"]
+    command: ["bash", "-c", "source /opt/ros/$$ROS_DISTRO/setup.bash && exec /opt/ros2_airlock/lib/ros2_airlock/airlock_half -c /etc/airlock/application.yaml"]
 
   talker:                       # stands in for your robot: same image as its half
-    image: husarion/ros2-airlock:1.32.0-jazzy
+    image: husarion/ros2-airlock:1.33.0-jazzy
     ipc: service:anchor
     environment: { RMW_IMPLEMENTATION: rmw_fastrtps_cpp, ROS_DOMAIN_ID: "17" }
     command: ["bash", "-c", "source /opt/ros/$$ROS_DISTRO/setup.bash && ros2 topic pub -r 2 /transition_event lifecycle_msgs/msg/TransitionEvent '{timestamp: 12345000000, transition: {id: 3, label: activate}}' >/dev/null & exec ros2 topic pub -r 2 /chatter std_msgs/String 'data: hello through the airlock'"]
 
   listener:                     # stands in for your fleet tools: same image as the application half
-    image: husarion/ros2-airlock:1.32.0-lyrical
+    image: husarion/ros2-airlock:1.33.0-lyrical
     ipc: service:anchor
     environment: { RMW_IMPLEMENTATION: rmw_fastrtps_cpp, ROS_DOMAIN_ID: "18" }
     command: ["bash", "-c", "source /opt/ros/$$ROS_DISTRO/setup.bash && exec ros2 topic echo /my_robot/chatter std_msgs/msg/String"]
@@ -83,7 +82,7 @@ In the airlock's source checkout the same stack is `just demo-cross <a> <b>` for
 Run the doctor in either half's container, with that half's environment:
 
 ```bash
-docker compose exec airlock_application bash -c 'source /opt/ros/$ROS_DISTRO/setup.bash && /opt/ros2_airlock/lib/ros2_airlock/airlock doctor -c /etc/airlock/airlock.yaml'
+docker compose exec airlock_application bash -c 'source /opt/ros/$ROS_DISTRO/setup.bash && /opt/ros2_airlock/lib/ros2_airlock/airlock doctor -c /etc/airlock/application.yaml'
 ```
 
 ```text
@@ -94,7 +93,7 @@ docker compose exec airlock_application bash -c 'source /opt/ros/$ROS_DISTRO/set
   ok [embedded] /transition_event -> /my_robot/transition_event: advertised (no flow: nothing subscribes to the destination topic yet — lazy §3.2)
 ```
 
-Every topic, service and action the config names ends in one of four states, and the doctor names each one that is not plain `same`:
+Every lane the two files carry ends in one of four states, and the doctor names each one that is not plain `same`:
 
 - **same.** Both halves hold the same definition of the type. The bytes cross untouched, exactly as on a single-release pair. Most types are `same` between any two releases: of the 563 types both the Humble and the Jazzy image carry, 513 are identical.
 - **converted.** The definitions differ and one half, the application half by default, rewrites each message into the other definition. A field added in the newer release is filled with its default on the way to the older one and dropped on the way back; a renamed field or a changed unit needs a rule, and the image ships rules for the types that changed this way among those Husarion robots expose (the controller manager's services, the lifecycle transition event). The status file lists the dropped and defaulted fields and the rule per lane, and the doctor prints the lane. Conversion costs microseconds per message and runs on the half that is not the `ipc.listener`, the application half in every example here, so the robot's side never pays for it.
@@ -111,7 +110,7 @@ So pick the application half's release to match the nodes it will share a domain
 
 ## Where the rules live
 
-The image ships its rules in `/opt/ros2_airlock/share/ros2_airlock/type_map.d/`; your own go in a `type_map.d/` directory next to `airlock.yaml`, mounted into both halves at the same path. Both halves read both sets. A change to your rules is picked up on `SIGHUP`, like a config change, and a rule file that fails validation is rejected as a whole while the previous set keeps running, with the reason in the doctor's output.
+The image ships its rules in `/opt/ros2_airlock/share/ros2_airlock/type_map.d/`; your own go in a `type_map.d/` directory next to a half's file, mounted into both halves at the same path. Both halves read both sets, each from its own directory, and the connecting half's set is the one that converts. A change to your rules is picked up on `SIGHUP` of each half whose directory changed, like a change of its file, and a rule file that fails validation is rejected as a whole while the previous set keeps running, with the reason in the doctor's output.
 
 ## On Husarion robots
 

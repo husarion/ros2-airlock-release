@@ -1,12 +1,12 @@
 # Status and health reference
 
-Every half writes `status_<world>.json` in its `ipc.dir` every 5 seconds. This page is the human contract for the values in that file that a dashboard, a supervisor or a script branches on: `discovery.state`, the health verdict and its reasons, the lane states, and every other value list the file carries. The machine contract is `schema/status.schema.json` (status schema 3); a unit test holds every list on this page equal to the schema's and checks that every reason the engine writes appears here, so the page and the code cannot drift apart.
+Every half writes `status_<world>.json` in its `ipc.dir` every 5 seconds. This page is the human contract for the values in that file that a dashboard, a supervisor or a script branches on: `discovery.state`, the health verdict and its reasons, the lane states, and every other value list the file carries. The machine contract is `schema/status.schema.json` (status schema 4, from engine 1.33.0); a unit test holds every list on this page equal to the schema's and checks that every reason the engine writes appears here, so the page and the code cannot drift apart.
 
 ## The promise
 
 - A value on this page is never removed or renamed within a major version of the engine.
 - A new value is announced in the CHANGELOG one release before a consumer must handle it. Until then a consumer that meets a value it does not know should treat it as the least healthy reading of that field.
-- New fields are additive under status schema 3. A field whose meaning changes gets a new name. One exception, announced in the 1.26.0 CHANGELOG: the delivery-age fields and `max_gap_us` read null instead of 0 for a window without samples (below).
+- New fields are additive under status schema 4. A field whose meaning changes gets a new name. Status schema 4 (engine 1.33.0, one config file per half) is the one break since schema 3: it removed `epoch`, `epoch_matched`, `reload.peer_requests`, `reload.last_peer_request`, the health code `config.epochs_diverged`, the violation kind `epoch_diverged`, the history kinds `divergence_held`, `divergence_deferred`, `peer_epoch_reread`, `peer_reload_requested` and `peer_reload`, the `epoch_matched` flag of the `peer_connected` history payload, the counters `control.skew_activations`, `control.skew_advertises`, `control.skew_deactivations` and `control.activations_withheld`, `tx[].dest`, and `exposed_as` on a serving `services` row. [Offers, acceptances and agreed terms](#offers-acceptances-and-agreed-terms-engine-1330) lists what it added. One exception, announced in the 1.26.0 CHANGELOG: the delivery-age fields and `max_gap_us` read null instead of 0 for a window without samples (below).
 - The numbers a tool computes with (the budget formulas, the schemas, the protocol) are a separate contract: `airlock_half --constants`, described in [the constants contract](constants-contract.md).
 
 ## Discovery
@@ -102,16 +102,16 @@ Every half writes `status_<world>.json` in its `ipc.dir` every 5 seconds. This p
 
 A `healthy` verdict carries `health.reason` in one case (1.29.1): while `discovery.state` is `empty`, `world '<world>' is empty: a cross-check participant saw no other node in it (no fault)` when the standing probe saw nobody, or `world '<world>' is empty apart from passing nodes this half also saw (no fault)` when the grant is kept by a probe that saw passers-by, and none for up to 5 s after a probe that saw a node this half has not glimpsed yet (the hold above). None of the four 1.29.1 reasons contains the word "blind".
 
-A non-healthy verdict carries `health.reason`, the first rung that applies in the order below. The reason is text for a person; where it names a lane, a service, a number or a peer, the angle brackets below stand for that part. Transients (the peer wait at start, a reload's divergence window, an activation that takes seconds) pass through the lower verdicts honestly, so poll with a time budget rather than judging one snapshot.
+A non-healthy verdict carries `health.reason`, the first rung that applies in the order below. The reason is text for a person; where it names a lane, a service, a number or a peer, the angle brackets below stand for that part. Transients (the peer wait at start, a lane re-created on changed terms, an activation that takes seconds) pass through the lower verdicts honestly, so poll with a time budget rather than judging one snapshot.
 
 ### Dysfunctional, in rung order
 
 01. The peer speaks too old a protocol: `proto_minor: the peer '<world>' speaks protocol 1.<minor>, below this half's floor 1.<floor> (ipc.min_peer_minor) — run the same image on both halves (protocol 1.8 only since 1.24.0)`. The `(ipc.min_peer_minor)` part appears only when the floor was raised in the config.
 02. The peer runs another iceoryx2 pin: `transport_pin: the peer's engine version is unknown (no PEER_INFO); this build is engine <version> on iceoryx2 <pin>, whose pin floor is <floor>: run both halves on the same release; the other pin's leftovers under ipc.dir go with a reboot or the marker cleanup`, or `transport_pin: the peer runs engine '<version>', below the floor; this build is engine ...` with the same tail.
-03. The peer reads another config schema (1.26.0): `config_schema: the peer '<world>' (engine '<version>') reads config schema <n>; this half reads <schema> (engine '<version>') — run the same release on both halves (a mixed pair is unsupported; 'ros2 airlock migrate' rewrites the file for the newer one)`. A peer before 1.26.0 states no schema, and `reads config schema <n>` then reads `states no config schema (an engine before 1.26.0)`; with no PEER_INFO inside 3 s of its HELLO, on an engine built without a transport pin, the peer part reads `(engine unknown) states no config schema (no PEER_INFO within 3 s)`. `peer.refused` reads `config_schema`, `peer.peer_info` holds the peer's engine and stated schema, and `airlock doctor` names it `peer.config_schema`.
-04. `peer_violations: a session ended for peer violations and the connector is refused for <n> s more (peer.violations names the kinds)`. On a connector whose world is protected (1.32.0), which ended the session itself: `peer_violations: a session ended for peer violations and this half reconnects in <n> s (peer.violations names the kinds)`.
-05. `control-plane peer not alive`.
-06. `config epochs diverged`: the halves run different files. From 1.32.0 a half whose world is protected and whose file on disk is the epoch it runs or holds pending does not exit over it: it stays connected and reads this for as long as the peer announces another epoch, and counts the violation `epoch_diverged` once a minute (acceptor) or every 45 s (connector). A half whose file on disk is neither exits after 30 s, so its restart reads the file.
+03. The two files disagree on the meeting point, or the peer is not the world this file names (1.33.0, code `peer.rendezvous_refused`): `session refused: <key> differs: <file> says <v1>, the peer states <v2>. Both files must say the same. fix: set <key> to one value in both files and restart both halves`, for `ipc.listener` and `max_lanes`; or `session refused: <file> expects the peer world '<peer.name>' and the peer says it is '<name>'. fix: correct peer.name in <file>, or start the half of '<peer.name>'`. Neither half exits, and the connecting half retries.
+04. The peer reads another config schema (1.26.0): `config_schema: the peer '<world>' (engine '<version>') reads config schema <n>; this half reads <schema> (engine '<version>') — run the same release on both halves (a mixed pair is unsupported; 'ros2 airlock migrate' rewrites the file for the newer one)`. A peer before 1.26.0 states no schema, and `reads config schema <n>` then reads `states no config schema (an engine before 1.26.0)`; with no PEER_INFO inside 3 s of its HELLO, on an engine built without a transport pin, the peer part reads `(engine unknown) states no config schema (no PEER_INFO within 3 s)`. `peer.refused` reads `config_schema`, `peer.peer_info` holds the peer's engine and stated schema, and `airlock doctor` names it `peer.config_schema`.
+05. `peer_violations: a session ended for peer violations and the connector is refused for <n> s more (peer.violations names the kinds)`. On a connector whose world is protected (1.32.0), which ended the session itself: `peer_violations: a session ended for peer violations and this half reconnects in <n> s (peer.violations names the kinds)`.
+06. `control-plane peer not alive`.
 07. A protected lane refused over its definition: `<n> lane(s) refused (<p> protected): <lane> [<type>] <reason> — <remedy>`.
 08. `participant cannot read its world's discovery data: another ROS 2 release's layout (Humble vs Iron+) — <evidence>`. From 1.31.0, when the endpoint signature (publishers and no node name) stands while another uid holds a Fast DDS port mutex of this half's own domain (`shm_foreign_owner`), the reason names that instead (code `discovery.foreign_owner`): `participant cannot read its world's discovery data: <n> Fast DDS shared-memory segment(s) and <n> port mutex(es) of uid <uid> this half (uid <uid>) may not write (world.shm_foreign_owner), a world of another uid — <evidence>`.
 09. `participant blind in its world`, extended with `: the world is closed to newcomers (world.closed, its shared-memory discovery port is full)` when that is the cause. From 1.29.1 an `empty` half skips this rung, and a blind half in an `unchecked` window above skips it too while no rung below applies.
@@ -120,7 +120,7 @@ A non-healthy verdict carries `health.reason`, the first rung that applies in th
 12. A lane that is not carrying: `lane <name> <state>` (a degraded or stalled lane), `lane <name> had <n> send(s) refused by the transport — bytes were taken and never reached the peer, which no lane state can show because the state is derived from discovery, not from delivery`, `lane <name> drops every message it is handed: its frame rewriter is unavailable, so the rewrite fails closed and nothing crosses, however healthy the lane state reads`, `lane <name> had <n> message(s) refused by this world's rmw at publish: the bytes crossed the wall and were dropped on this side`, or a protected lane retired as in the degraded list below.
 13. `protected service <name> is pinned and not armed past 15 s (service.pinned_unarmed)`.
 
-The contract is the reason text and the order of the rungs, never a rung's number: 1.26.0 inserted `config_schema` as the third rung and the ones below it moved down by one. Match a reason by its leading words (`config_schema:`, `transport_pin:`, `proto_minor:`), not by its position.
+The contract is the reason text and the order of the rungs, never a rung's number: 1.26.0 inserted `config_schema` as the third rung and the ones below it moved down by one; 1.33.0 inserted the rendezvous rung before it and removed `config epochs diverged`. Match a reason by its leading words (`config_schema:`, `transport_pin:`, `proto_minor:`), not by its position.
 
 ### Degraded, in rung order
 
@@ -144,9 +144,9 @@ Beside `health.reason` the half writes `health.reason_code`, a stable code for t
 - peer.minor_refused
 - peer.pin_refused
 - peer.schema_refused
+- peer.rendezvous_refused
 - peer.refused
 - peer.not_alive
-- config.epochs_diverged
 - definition.mismatch
 - discovery.foreign_release
 - discovery.foreign_owner
@@ -178,9 +178,9 @@ Beside `health.reason` the half writes `health.reason_code`, a stable code for t
 | `peer.minor_refused` | dysfunctional | 1, the peer speaks too old a protocol (`proto_minor:`) |
 | `peer.pin_refused` | dysfunctional | 2, another iceoryx2 pin (`transport_pin:`) |
 | `peer.schema_refused` | dysfunctional | 3, another config schema (`config_schema:`) |
+| `peer.rendezvous_refused` | dysfunctional | 3, 1.33.0: the two files state another rendezvous key (`ipc.listener`, `max_lanes`; `peer.refused_key` names it) or the peer is not this file's `peer.name` (`session refused:`) |
 | `peer.refused` | dysfunctional | 4, the connector refused after peer violations (`peer_violations:`) |
 | `peer.not_alive` | dysfunctional | 5, `control-plane peer not alive` |
-| `config.epochs_diverged` | dysfunctional | 6, `config epochs diverged` |
 | `definition.mismatch` | dysfunctional | 7, a protected lane refused over its definition |
 | `discovery.foreign_release` | dysfunctional | 8, another ROS 2 release's discovery layout |
 | `discovery.foreign_owner` | dysfunctional | 8, the same signature while another uid owns the world's shared memory (`world.shm_foreign_owner`, 1.31.0) |
@@ -206,12 +206,38 @@ Beside `health.reason` the half writes `health.reason_code`, a stable code for t
 | `world.empty_passing` | healthy | `world '<world>' is empty apart from passing nodes ...` |
 | `security.window_passed` | the rungs' own | 1.31.0: this half's own certificate or permissions window has passed, and no rung gave a reason (otherwise the sentence follows that rung's reason) |
 
+A refused reload leaves a `reload` block: `rejects` counts every refusal, and while the file on disk is refused `reason` says why in words, `rejected_epoch` names the refused file and `reason_code` (engine 1.33.0) names the refusal by its code:
+
+```yaml
+# status: reload.reason_code
+- reload.config_invalid
+- reload.restart_required
+- reload.security_start_only
+- reload.world_protected_start_only
+- reload.api_socket
+- reload.api_request
+- reload.dev_shm
+- reload.failed
+```
+
+| Value | Meaning |
+| -- | -- |
+| `reload.config_invalid` | The file does not load: a parse or validation error, an older schema. |
+| `reload.restart_required` | The file changes a key that only a restart changes (`world.name`, `peer.name`, `max_lanes`, the IPC directory, a status directory). |
+| `reload.security_start_only` | The file changes the `security` block, which is read at start only. |
+| `reload.world_protected_start_only` | The file changes `world.protected`, which is read at start only. |
+| `reload.api_socket` | The file moves the api socket into a directory the start-time rule refuses. |
+| `reload.api_request` | A fixed api request, an `api.actions` entry or a goal constraint does not fit its type. |
+| `reload.dev_shm` | The standing set of the new file does not fit this host's `/dev/shm`. |
+| `reload.failed` | An error past the loaders; the running config stays. Report it. |
+
 ## Lanes
 
-Each `tx` row is a lane this half takes from its world and sends through the wall; each `rx` row is one it receives and publishes into its world; each `services` row is one service lane in either role. Since 1.30.0 an `rx` row also carries `source`, the name the lane has in the other world, resolved through the exact inverse of its entry's `absolute`, `rename` or `rename_prefix`.
+Each `tx` row is a lane this half takes from its world and sends through the wall; each `rx` row is one it receives and publishes into its world; each `services` row is one service lane in either role. Since 1.30.0 an `rx` row also carries `source`; from 1.33.0 it is the lane's wire name, the name the peer offers it under, and equals the row's `wire_name`.
 
 ```yaml
 # status: tx[].state
+- offered
 - advertised
 - flowing
 - no_source
@@ -221,6 +247,7 @@ Each `tx` row is a lane this half takes from its world and sends through the wal
 
 ```yaml
 # status: rx[].state
+- not_offered
 - advertised
 - activating
 - flowing
@@ -233,10 +260,12 @@ Each `tx` row is a lane this half takes from its world and sends through the wal
 
 | State | Meaning |
 | -- | -- |
+| `offered` | (`tx`, 1.33.0) This half offers the lane and the peer's file has not accepted it; nothing is taken and no channel exists. |
+| `not_offered` | (`rx`, 1.33.0) This half's file accepts the name and the peer does not offer it now: no exact entry of the peer's file names it and no source matches one of its globs. Nothing is created. |
 | `advertised` | The lane exists and nobody asks for it; nothing is taken. |
 | `activating` | A consumer asked; the source half has not confirmed yet. |
 | `flowing` | Demanded and carrying. |
-| `no_source` | Demanded, and the source world has no publisher for it. |
+| `no_source` | Demanded, and the source world has no publisher for it. From 1.33.0 also an `rx` row whose name the peer offers by an exact entry that has no source yet (a standing offer). |
 | `degraded` | Wanted and not carried as asked (a refusal, a retired lane, an unconfirmed activation past its grace). |
 | `stalled` | Demanded, a source exists, and nothing moves. |
 | `unverified` | The row rests on the peer's word only (the half of a protected world has not confirmed it). |
@@ -306,7 +335,32 @@ From engine 1.30.0 a row that carries `reason` also carries `reason_code`, the s
 - open_failed
 ```
 
-The lane refusal reasons that `type_hash_refused`, a service's `refused_reason`, the glob reports' `skipped[]` and the peer's refusals carry: `hash_missing`, `peer_too_old`, `description_timeout`, `unmappable`, `rules_required`, `convert_denied`, `too_large`, `graph_hash_mismatch`, `unvalidatable`, `server_gone`, `type_changed`, `glob_retired`, `excluded`, `expired`, `shm_budget`, `fd_budget`, `arm_rate`, `wake_capacity`, `exact` (a glob match whose source name an exact entry of the direction carries; the glob row's `exact` counts them, for topic globs from 1.30.1, for service and action globs since 1.24.0), `dest_taken`, `dest_invalid` (1.30.0: a glob match whose mapped name is no valid name, over 255 bytes, or an absolute glob onto the tf pair), `dest_server_exists`, `slots`, `not_permitted` (1.31.0: on a secured world, a lane the half's signed grant does not cover; refused before its endpoint exists, `degraded` or `dysfunctional` by the protected rule as any refusal, doctor `security.lane_not_permitted`; it carries after render, sign, seal and install and a restart of that half; the other half's row shows the generic refusal).
+The lane refusal reasons that `type_hash_refused`, a service's `refused_reason`, the glob reports' `skipped[]` and the peer's refusals carry: `hash_missing`, `peer_too_old`, `description_timeout`, `unmappable`, `rules_required`, `convert_denied`, `too_large`, `graph_hash_mismatch`, `unvalidatable`, `server_gone`, `type_changed`, `glob_retired`, `excluded`, `expired`, `shm_budget`, `fd_budget`, `arm_rate`, `wake_capacity`, `exact` (a glob match whose source name an exact entry of the direction carries; the glob row's `exact` counts them, for topic globs from 1.30.1, for service and action globs since 1.24.0), `dest_taken`, `dest_invalid` (1.30.0: a glob match whose mapped name is no valid name, over 255 bytes, or an absolute glob onto the tf pair), `dest_server_exists`, `name_too_long` (1.33.0: a glob match whose lane's channel name would pass iceoryx2's 255 bytes, never offered), `slots`, `over_cap` (1.33.0: the serving half refused the caller half's acceptance of a served glob's match past the glob's `max_matches`; the serving glob row lists it as a `skipped_over_cap` item, and it is admitted once an accepted match goes), `type_mismatch`, `terms_missing`, `terms_stale`, `terms_mismatch` (1.33.0: the two files name different types; an ask before both halves' terms crossed, or computed from terms one half has since changed, both transient and re-asked; equal terms counters with different digests, a defect), `not_permitted` (1.31.0: on a secured world, a lane the half's signed grant does not cover; refused before its endpoint exists, `degraded` or `dysfunctional` by the protected rule as any refusal, doctor `security.lane_not_permitted`; it carries after render, sign, seal and install and a restart of that half; the other half's row shows the generic refusal).
+
+### Offers, acceptances and agreed terms (engine 1.33.0)
+
+From 1.33.0 each half reads only its own file, and a lane exists when the exporting half's file offers it and the importing half's file accepts it. The rows say which side of that a lane is on and what the two files agreed.
+
+- **`wire_name`** on every `tx`, `rx` and `services` row: the name the lane has between the halves, the name the exporter offers it under. Two halves' rows are one lane when their `kind`, `wire_name` and part are equal: join them on that, never on a local name. A `tx` row keeps `topic`, the source's name in this world, and has no `dest` (the exporter does not know the importer's name). An `rx` row keeps `dest`, its name in this world. A serving `services` row has `service` and `wire_name` and no `exposed_as`; a calling row keeps `exposed_as`, its name in this world, and `source`, which equals `wire_name`.
+- **A `type_hash_refused` row** names its lane by the wire name in `topic`, on both halves and under an import namespace too, with `part` on a service part and `action` (the action's wire name) on an action's part. A part that is refused because a sibling part is refused names that sibling in `field` as `<wire name>|<part>` (the part empty for a topic part) and in `remedy`. The one exception is a tf mode part: both modes cross under `/tf` or `/tf_static`, so the importing half's row names the mode part by its name in this world.
+- **`effective`** on a row whose lane has both halves' terms: the value in force of each term both files may state, with `digest`, the hash of the agreed terms that also names the lane's channel. For a topic: `max_bytes`, `max_hz`, `max_bytes_per_s`, `class`, `convert`, `queue_depth`, `protected` and `relay_durability` (whether the relay re-delivers the source's latched samples; the importer's own publisher latches by its `qos_out`, which the row reports as before). For a service: `max_request_bytes`, `max_response_bytes`, `timeout_s`, `max_inflight`, `class`, `convert`, `queue_depth` and `protected`.
+- **`limited_by`**, per term of `effective`: `own` (this half's file set the value in force), `peer` (the peer's did), `both` (both stated it) or `none` (neither side caps it). A value that `limited_by: peer` holds below what this file states is the stricter-value rule at work: raise it in the peer's file, or keep it. `airlock doctor` and `check --peer` call such a value `pair.narrowed`; when the narrowed value is in the protected world's file, it is a ceiling set above the operating value on purpose (a robot's base file), and the note says so and names no fix.
+- **`peer_terms`**: what the peer stated for each term, marked `peer_asserted: true`; a numeric term is `{stated, value}`, and for a topic the peer's `bulk_threshold_bytes`, `bulk_max_bytes_per_s` and `bulk_type` (whether its bulk type list holds the lane's type). It shows a ceiling the peer's file sets before a change hits it.
+- **`unmatched_s`** on a topic row that reads `offered` or `not_offered`: the connected seconds it has done so. Doctor reports a protected `import` entry that has read `not_offered` for more than 30 s as the note `lane.protected_unmatched`; it never changes the health, since a lane the other file leaves out is how an owner switches a built-in off.
+- **`state: offered`** on every serving `services` row whose caller side has stated no terms in this session (a reconnect clears them, so an armed lane reads `offered` until they cross again); the key is absent once the peer's terms arrived and on every calling row. A pinned such row also reads `armed_wait: peer_terms`, `channel: advertised`, `pinned: true`: the lane arms when the peer's file accepts it. That is no fault and never `pinned_unarmed`, which is the calling side's.
+- **`standing: true`** on the serving `services` row of an exact `export` entry whose server does not run yet (engine 1.33.0, the service form of a standing topic's `tx` row). An exact action has one such row per service part, each with `action` and `action_type`. The row has `service`, `wire_name`, `type`, `pinned`, `carrier` (kind `exact`), the entry's caps, the terms fields, `active: false`, `thread: null` and `channel: advertised`, and no counters, since no lane, client or channel exists. It reads `state: offered` until the peer's terms arrive and `state: no_source` after that. An importer of engine 1.33.0 states a service's terms only once an offer with a server has arrived, so between two 1.33.0 halves a standing row reads `offered` (and `armed_wait: peer_terms` when pinned), whether or not the peer's file imports it. `ros2 airlock lanes` and `airlock api` read such a row by one rule. The lane is not accepted (`accepted: false` in `lanes`, as `offers.accepted` and the catalog count it), since the exporter holds no terms of the importer's. Its state and reason come from the importer's file: a name the file imports, by an exact entry or by a glob that matches, reads `no_source` (it waits for its server); one the file's excludes hold reads `declined`; one it does not import reads `offered` with `not_accepted`. When the importer's file is not read here, the state is `offered`, the reason is null, and `lanes` adds a note that says the importer's answer is unknown. A pinned one the peer has not accepted also reads `armed_wait: peer_terms`, as above. Once the server appears the row is replaced by the discovered server's row, without `standing`. A tool that asks whether a server was discovered checks that `standing` is absent, not only that the row exists.
+- **`deadman_kept: true`** on an `rx` row that reads `not_offered` while its entry's `deadman` keeps its publisher: once a sample was admitted in this run, the deadman outlives the lane, so the neutral command still goes out when the offer is withdrawn.
+- **`offers`** at the top level, the exporter's count of what it offers: `exact` (its exact entries: topics, services and actions, an action counted once and its parts not counted apart), `standing` (those of them with no source yet; an action while one of its service parts has no server), `by_glob` (glob matches offered), `accepted` (offers the peer accepted; an action once the peer accepted its three service parts) and `dropped` (glob matches past `export.max_offers`). `by_glob` and `dropped` count topic glob matches only. The importer's `catalog.entries` counts each part of an action as an entry, so it reads four more per exact action than `exact` does. A glob match nobody accepted has no `tx` row; it is counted here and listed in the importer's catalog.
+- **`catalog`** at the top level, the importer's offer catalog: `entries`, `truncated` (more offers arrived than `import.max_offers`), `complete` (false from a connect until the exporter's first round of offers has ended), `round_s` (how often the exporter re-announces an offer nobody accepted) and `seq`, a counter that moves when an entry is added, dropped, lapsed or changes terms, and never goes back. A reader that polls the status asks the host socket's `offers` again only when `seq` moves.
+- **`control`** gains `stale_activations` (an ask or a terms frame for a name this file can produce and does not offer now, or that its previous file could for 35 s after its own reload: answered, never a violation), `terms_missing`, `terms_stale`, `terms_mismatch` and `terms_dropped` (the exporter's answers to asks without agreed terms), `offers_dropped`, `offers_lapsed` (catalog entries the exporter stopped renewing), `offers_unaccepted` (offers the peer accepted and then stopped accepting) and `offer_round_s`.
+- **`peer`** gains `config_epoch` (the epoch the peer announced, as the peer states it, compared with nothing), `refused_key` (`ipc.listener` or `max_lanes` for a `rendezvous` refusal) and `peer_info_ignored` (a later PEER_INFO that tried to change a key judged at session start). `peer_world_protected` is the peer's own statement.
+- **`metrics_bind`**: this half's `world.metrics.bind` and `untrusted_toward_protected_peer`, true when the bind is off loopback without `allow_untrusted_bind` while a connected peer states a protected world (doctor's `pair.metrics_untrusted_bind`).
+- **`include_dir.fragments[]`** gains `state` (`merged` or `skipped`) and, for a skipped fragment, `refused` with `reason` (`parse`, `invalid`, `redeclares`, `merged`, `file` or `directory`) and `detail`, the loader's message. `include_dir.refused` counts them. A skipped fragment changes no health verdict; a consumer that writes fragments reads this after every start and every apply.
+- **`config_epoch`** is the hash of this half's own file and its fragments. It moves when this half accepts a reload that changed them, a fragment-only change included, and on nothing the peer does.
+
+The `capabilities` list gains `per_host_config` (one file a half, config schema 12), `offers` (the `catalog` block, and the host socket's `offers` operation where `api_socket` is listed) and `standing_offers` (every exact `export` entry is offered whether its source exists or not).
+
+The lane refusal reasons gain `type_mismatch` (the two files name different types: on the row's `reason_code` and in the catalog entry's `refused`), and the violation kinds gain `terms` (a `LANE_TERMS` frame with a field out of range). The violation kind `reload_request` stays and counts a RELOAD_REQUEST frame a 1.32.0 peer would send; a 1.33.0 half sends none.
 
 The tf pipeline (1.30.0, `docs/user/namespace-a-robot.md`). A source half's `/tf` and `/tf_static` rows of a direction that sets `tf.frames` or `tf.frame_max_hz` carry `tf_filter`: `frames` (the listed frames), `frame_max_hz`, `filtered` (transforms the frame filter dropped), `filtered_msgs` (messages filtered to nothing, never sent), `rate_dropped` (transforms the per-frame cap dropped), `unparsed` (messages the filter could not read, dropped), and with `frames` also `forwarded` (the kept frames whose transforms cross, the robot's own names, at most 64) with `forwarded_total`, `map_frames` (frames the parent map holds, at most 1024), `unlearned` (frames refused past that bound, forwarded only when listed) and, 30 s after the lanes first carried, `unseen` (listed frames no transform named; doctor `tf.frame_unseen`). A destination row whose frames the half rewrites (`rewrite: true`) carries `frame_prefix` (the prefix written) and `frames_renamed` (frame names its map changed); with `tf.frame_rename` also `rename_collision` (keys whose new name a frame of the robot already crosses under; doctor `tf.rename_collision`) and, 30 s after the rewritten lanes first carried, `rename_unseen` (keys no frame met; doctor `tf.rename_unseen`). None of them changes the health. The `capabilities` list holds `tf_frames` and `tf_rename` from 1.30.0 on.
 
@@ -416,6 +470,25 @@ Beside it: `rt_batch` (the frames one wake may take), `rt_run_max_us` (the longe
 ```
 
 The caller side runs `released`, `arming`, `armed`, `releasing`; the serving side `advertised`, `activating`, `active`, `draining`, `released`; an `api.local.services` row reads `none` (1.26.0: it has no channel). A caller-side row carries `last_arm_error` and `last_arm_error_age_s` while the last arm failed; the next successful arm clears both (1.25.0).
+
+Since 1.33.0 a service lane opens on the terms both halves state, and both roles' rows name the lane by `wire_name` (a serving row has no `exposed_as` any more; a calling row keeps it as the name in its world). Once the peer's terms arrived a row carries `peer_terms`, and once both crossed `effective` and `limited_by`: the lower request and response caps, `timeout_s` (seconds), `max_inflight` and `queue_depth`, with the side that set each. A serving row whose caller side has not stated its terms reads `state: offered` (offered, not accepted: the serving half cannot tell a decline from an acceptance still to come), and a pinned one also `armed_wait: peer_terms`. That is no arm failure and changes no health verdict: an entry the peer does not import stays that way. A calling row carries the serving side's last terms answer to its ask while it stands:
+
+```yaml
+# status: services[].state
+- offered
+- no_source
+```
+
+A serving row has `state` only while the lane is not accepted or has no server. `offered`: the caller side has stated no terms in this session. `no_source`: only on a `standing` row (an exact entry whose server does not run yet) whose caller side has stated its terms. A calling row has no `state`.
+
+```yaml
+# status: services[].terms_refusal
+- terms_missing
+- terms_stale
+- terms_mismatch
+```
+
+`terms_missing` and `terms_stale` are transient (the next poll asks again); `terms_mismatch` names a defect, and the serving half logs both digests.
 
 ```yaml
 # status: services[].client
@@ -704,7 +777,7 @@ Clocks. `monitor.ts_ns` is the top-level `ts_ns`, the same CLOCK_MONOTONIC readi
 
 ## The rest of the file
 
-Two booleans at the top level say which worlds the running file protects (engine 1.32.0, config schema 11): `world_protected` is this half's world's `protected` key and `peer_world_protected` the other world's. A world without the key reads `true`.
+Two booleans at the top level say which worlds are protected: `world_protected` is this half's own file's `world.protected` (a file without the key reads `true`), and `peer_world_protected` is what the peer stated about its world at session start (from 1.33.0; before, both came from the one shared file).
 
 The peer refusal that stopped a session:
 
@@ -713,6 +786,8 @@ The peer refusal that stopped a session:
 - proto_minor
 - transport_pin
 - config_schema
+- rendezvous
+- peer_world
 - null
 ```
 
@@ -776,6 +851,31 @@ The ledger `learn` reads, and the directories the half writes:
 - stopped
 ```
 
+1.33.0 (status schema 4): an exporter's offer the peer has not accepted reads `offered`, and an importer's entry its peer does not offer now reads `not_offered` (`no_source` when the peer offers it by an exact entry whose source does not exist yet). A fragment of `include_dir` is `merged` or `skipped`; a skipped one names why:
+
+```yaml
+# status: include_dir.fragments[].state
+- merged
+- skipped
+```
+
+```yaml
+# status: include_dir.fragments[].refused.reason
+- parse
+- invalid
+- redeclares
+- merged
+- file
+- directory
+```
+
+```yaml
+# status: peer.refused_key
+- ipc.listener
+- max_lanes
+- null
+```
+
 `run` (engine 1.31.0) and `pid` say whether the run the file describes is still alive. `pid` (since 1.22.0) is the half's process id in its own pid namespace (inside a container that is the container's number, often 1). `run` reads `running` in every periodic write and `stopped` once the half stopped in order (SIGTERM, SIGINT, the supervisor's stop, an exit after its rebuild budget, a secured Cyclone DDS half ending itself before its window ends, a half whose heal thread is stuck): the last write stays, with `run` turned to `stopped`, `security.state` turned from `secured` to `stopped` (a stopped half secures nothing), and `stop_reason` beside it, the id of the reason the half ended itself or null for any other stop. The ids: `security.expired` (exit 2, a secured Cyclone DDS half 5 s before its own window ends) and `recovery.heal_wedged` (engine 1.31.0, exit 1, Fast DDS and Cyclone DDS halves only: the thread that runs the self-check and the rebuilds sat inside one call into the middleware past its bound, 120 s by default and never below 30 s, counted only while the process runs, so a paused or frozen half is not ended by it; the restart is the cure). A half that is killed or aborts runs no code on the way out, so its file keeps `running` and stops changing.
 
 `control.demand_lapsed` (engine 1.31.0) counts the lanes this half stopped carrying because the half on the other side that asked for them is gone. A lane carries only while the other half connected now asks for it: when the control session that asked ends (that half was stopped, crashed or restarted), the half connected next has 10 s to ask again, and with no half connected the same 10 s runs out. The history ring records each one as `demand_lapsed` with `asked_in_session`, `live_session` and `peer` (`alive` or `gone`), and the log says which lane stopped. A count that grows after the other half restarted is normal; a count that grows while both halves run means their control connection broke for more than 10 s. A half that starts deletes its previous run's file first and writes its own about a second after its participant is up, then every 5 s; so after a start that refuses there is a refusal file and no status file, and after a start that fails in another way there is neither.
@@ -831,7 +931,7 @@ A secured world that reads `empty` adds a second sentence to `health.reason`: pe
 
 ## The inbound audit ring (engine 1.31.0)
 
-A direction with an `audit:` block has an audit ring, `audit_<from>-to-<to>.jsonl` (and its older half `.jsonl.1`, the two together within `ring_bytes`), written by the half of the direction's `from` world into its forensics directory. One JSON object per line; the format and the event ids are `schema/audit_record.schema.json`. The ring holds five record classes (`c`):
+A half whose file has an `export.audit` block has an audit ring, `audit_<world>-to-<peer>.jsonl` (and its older half `.jsonl.1`, the two together within `ring_bytes`), written by that half into its forensics directory. The ring is the sending half's: what enters the robot is audited by the application half, from the application file. One JSON object per line; the format and the event ids are `schema/audit_record.schema.json`. The ring holds five record classes (`c`):
 
 - `allowed`: a message the half admitted on an allowlisted topic, with the `topic`, the sender's `gid` and its `bytes`.
 - `denied_discovery`: a publisher on a name the allowlist does not carry, once per endpoint, with its `topic`, `type`, `node` and `gid`.
@@ -839,7 +939,7 @@ A direction with an `audit:` block has an audit ring, `audit_<from>-to-<to>.json
 - `call`: a request of a bridged service that a caller in this half's world sent, with the `service` as the caller named it, its `type` and the caller's `gid`.
 - `goal`: a send-goal request (`op: send`) or a cancel request (`op: cancel`) of a bridged action that a client in this half's world sent, with the `action`, its `type`, the `gid` and the `goal_id`. A result request and feedback write nothing.
 
-`call` and `goal` records are written by the half of the caller's world, so they need the `audit:` block of the direction whose `from` is the caller's world, whichever direction bridges the service or the action. On a robot whose services callable from the network sit under embedded to application and whose `audit:` block is on application to embedded (the UGV OS layout, under its world names), the application half records every network caller's call and goal in `audit_application-to-embedded.jsonl`. A call or a goal sent through the host socket is not in the ring: it is a line of `api_<world>.jsonl` (`kind: call`, `kind: action`), with the caller's uid, pid and request id. The ring answers "what did a peer on the network send through the airlock", the api file "what did a program on this computer ask the half to do".
+`call` and `goal` records are written by the half of the caller's world, so they need `export.audit` in the caller's world's file, whichever file serves the service or the action. On a robot whose services callable from the network are exported by the embedded file and whose application file has `export.audit` (the UGV OS layout, under its world names), the application half records every network caller's call and goal in `audit_application-to-embedded.jsonl`. A call or a goal sent through the host socket is not in the ring: it is a line of `api_<world>.jsonl` (`kind: call`, `kind: action`), with the caller's uid, pid and request id. The ring answers "what did a peer on the network send through the airlock", the api file "what did a program on this computer ask the half to do".
 
 Every record carries the six fields IEC 62443-4-2 CR 2.8 asks for: the time `t` (wall clock, nanoseconds), the type `c`, the source (`gid`, with `subject` and `subject_source` where the half can name the sender; an `overcap` record counts drops from every sender of a topic, so its source is the half itself, `src: airlock_<world>`), the category `cat`, the event id `ev` and the result `res` (`allowed`, `refused`, or `unknown` for the one case below). The categories in use are `access_control` (an endpoint the allowlist refused), `request_errors` (a message, call or goal the half refused for its own bounds) and `control_system_events` (a message, call or goal the half admitted and forwarded). `backup_and_restore`, `configuration_changes` and `audit_log_events` are reserved: no record uses them yet. These fields are on the inbound ring only; the api file, the history ring and the violation ring keep their own shape.
 
@@ -863,7 +963,7 @@ Every refused call or goal was answered by the half itself and did not reach the
 
 On a secured DDS application world a record can name the sender's certificate, in `subject` (the enrolled peer's subject, for example `CN=/airlock/application/peers/operator/op1`) and `subject_source` (`guid`). That needs `ROS_SECURITY_ENABLE=true`, strategy `Enforce`, a governance that `seal` found to admit no unauthenticated participant, to enforce join access control and to protect RTPS messages for the world's domain, and a start whose security judgement found nothing wrong (see the `security` block above). The rule is that a record never names the wrong peer: where the half cannot be sure, neither field is written. A record is named only when its GID is the sender's own authenticated GUID and begins with the GUID prefix of a peer listed in the enclave's `subjects.json`. That holds for a message on Fast DDS (its writer's GUID) and for a denied endpoint on either vendor (the GUID discovery reported). A message on Cyclone DDS never carries a subject: its GID is a per-process handle, and no reading of the graph can tell which writer sent a sample. A call or a goal never carries a subject on either vendor, since its request header's GUID is the caller's own claim. A record of an unsecured, a Permissive or a Zenoh world never carries either field. Every record of a ring whose half names senders carries `subject_rule` (`guid` on Fast DDS, `denied_only` on Cyclone DDS), even when it names nobody. The prefix is a lookup key into your own `subjects.json`, not a proof on its own (the handshake is), and every process that runs with one enclave shares its subject: the field names a certificate, not a person. A peer enrolled while the half runs is named from the half's next SIGHUP, which re-reads `subjects.json`. `ros2 airlock security resolve <ring> --subjects <subjects.json>` fills `subject` into a new file, `<ring stem>.resolved.jsonl`, and never rewrites the ring. It fills only records that carry `subject_rule`, so nothing an unsecured run wrote is ever named. Within those it fills Fast DDS messages and denied endpoints whose GID is a GUID, never a call, a goal or a Cyclone message.
 
-A reload that changes a direction's `ring_bytes` or forensics directory replaces its ring: the half closes the old ring once calls point at the new one, and a call or goal still on its way to the old ring is written to the new one. The old ring writes nothing after it is closed.
+A reload that changes `export.audit.ring_bytes` or the forensics directory replaces the ring: the half closes the old ring once calls point at the new one, and a call or goal still on its way to the old ring is written to the new one. The old ring writes nothing after it is closed.
 
 On UGV OS the audit ring lives in memory and ends at a reboot, and the support bundle does not collect it: copy the ring off the robot while it runs if you need to keep it.
 
@@ -892,3 +992,15 @@ Before it exits, the half writes `refusal_<world>.json` into its status director
 ```
 
 The file is not written when the refused directory is the status directory itself (`dirs.ipc` with no `status_dir`, or a refused `status_dir`); stderr and the exit code are then the only record. Every start whose file loads and names its world removes an earlier refusal file first, so a later start that fails another way (exit 1) leaves none behind, and the file's `exit` is the code the half exited with. A file that does not load is not a host refusal: it keeps `airlock: config invalid: <text>` with its exit code (1 for a semantic error, 2 for a schema or parse error), writes no file and, since it names no status directory, removes none either; compare the file's `t` with the time of the start when that matters, and `airlock check --format json` carries the load error. Key on the id, never on the text.
+
+## The reload plan (plan schema 3)
+
+`airlock_half --plan <candidate> --status <status_<world>.json>` prints what a reload of this half onto the candidate file would do, as one JSON document (`schema/plan.schema.json`, schema 3 from engine 1.33.0). It speaks for this half's file and fragments only: a flow that changes both files asks each half for its plan.
+
+- `delivery` is a map with two keys, this half's world first and then its peer's, each `none`, `sighup` or `restart`. This half's key follows what changed in its file: `sighup` for its offers, acceptances, terms, annotations and namespaces, `restart` for a removed or changed `protected` entry, `world.protected`, `world.security`, `status_dir`, `forensics_dir` or the world's environment. The peer's key is `restart` when `ipc.dir`, `ipc.listener` or `max_lanes` changes, since both files must state the same values and are read at start, and `none` otherwise: one half's file never asks the other for a signal. A flow that changed both files gives each world the stronger of its own key and the other plan's peer key, in the order `none`, `sighup`, `restart`. A missing plan from a half whose file changed means "no plan", never `none`.
+- `verdict` is `apply`, `unchanged` or `refused` (with `refusal`), and `running_epoch`, `next_epoch` and `epoch_changed` say whether this half's `config_epoch` will move. A reader waits for exactly the halves whose epoch moves, and a half has taken its change when its `config_epoch` equals `next_epoch`, or refused it when its `reload.rejects` rose.
+- `added`, `removed`, `recreated` and `kept` list this half's entries, each with `side` (`export` or `import`), `wire_name`, `depends_on_peer` (true on every row of a schema 12 half: the lane exists only if the peer's file has the counterpart) and `counterpart`: `present`, `absent`, or `unknown` when the half is down, has no session, or its host socket does not admit the reader. `counts.added`, `kept`, `recreated` and `removed` count entries, not lanes. A kept lane whose agreed terms would change reads `changed: ["terms"]` and is re-created.
+- `no_effect[]` holds the terms the candidate raises above the peer's stated value, as rows `{kind, wire_name, part, term, own, peer}`: a change the stricter-value rule will not let through. The key is present only when the half runs and has a session; with the half down it is absent, never an empty list, so that "nothing narrowed" and "not known" differ.
+- `counts.shm_standing_bytes` and `counts.shm_budget_bytes` put this half's standing shared memory under its own stated ceilings against its own `ipc.shm_budget`.
+
+A service row keeps `role`, `source`, `carrier`, `verdict` and `refusal`; it has `destination` on the calling half's plan (the local name) and not on the serving half's, which cannot know it; `wire_name` is on both.

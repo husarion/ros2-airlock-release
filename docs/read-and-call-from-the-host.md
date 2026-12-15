@@ -1,70 +1,93 @@
 # Read and call the robot from the host
 
-A script on the robot's host often needs one fact from the driver's world, such as whether the e-stop is latched after a driver restart. Reading it with `ros2 topic echo --once` starts a ROS participant for each read, and a participant killed in the middle of a message can leave the driver's shared-memory world closed to newcomers. From engine 1.26.0 (config schema 9) the half that already lives in that world answers instead, on a local socket the config names. It reads one sample of a lane it carries or calls a service it serves, and it also returns the graph it sees.
+A script on the robot's host often needs one fact from the driver's world, such as whether the e-stop is latched after a driver restart. Reading it with `ros2 topic echo --once` starts a ROS participant for each read, and a participant killed in the middle of a message can leave the driver's shared-memory world closed to newcomers. From engine 1.26.0 (config schema 9) the half that already lives in that world answers instead, on a local socket its own file names. It reads one sample of a lane it carries or calls a service it serves, and it also returns the graph it sees.
+
+The robot's file names the socket in its `world.api` block, beside what the robot offers and accepts:
 
 ```yaml
 # yaml-language-server: $schema=https://raw.githubusercontent.com/husarion/ros2-airlock-release/main/schema/airlock.schema.json
-schema: 11
+schema: 12
 airlock:
+  world:
+    name: embedded
+    protected: true
+    status_dir: /run/airlock-embedded/status
+    forensics_dir: /var/lib/airlock-embedded
+    api:
+      socket: /run/airlock-embedded/api/api.sock
+      calls:
+        - { service: /hardware/e_stop_trigger, request: {} }
+        - /hardware/e_stop_reset
+      retain: [/hardware/e_stop, /autonomous/cmd_vel]
+      local:
+        services:
+          - service: /hardware/e_stop_reset
+            type: std_srvs/srv/Trigger
+            timeout_s: 2.0
+            max_request_bytes: 1024
+            max_response_bytes: 4096
+            purpose: "the watchdog resets the e-stop after a driver restart"
+  peer: { name: application }
   ipc: { dir: /run/airlock, listener: embedded }
-  worlds:
-    embedded:
-      protected: true
-      status_dir: /run/airlock-embedded/status
-      forensics_dir: /var/lib/airlock-embedded
-      api:
-        socket: /run/airlock-embedded/api/api.sock
-        calls:
-          - { service: /hardware/e_stop_trigger, request: {} }
-          - /hardware/e_stop_reset
-        retain: [/hardware/e_stop, /autonomous/cmd_vel]
-        local:
-          services:
-            - service: /hardware/e_stop_reset
-              type: std_srvs/srv/Trigger
-              timeout_s: 2.0
-              max_request_bytes: 1024
-              max_response_bytes: 4096
-              purpose: "the watchdog resets the e-stop after a driver restart"
-    application: { protected: false }
-  directions:
-    - from: embedded
-      to: application
-      namespace: /my_robot
-      topics:
-        - topic: /hardware/e_stop
-          type: std_msgs/msg/Bool
-          class: control
-          activation: always
-          max_bytes: 64
-      services:
-        - service: /hardware/e_stop_trigger
-          type: std_srvs/srv/Trigger
-          timeout_s: 2.0
-          max_request_bytes: 1024
-          max_response_bytes: 4096
-    - from: application
-      to: embedded
-      namespace: /autonomous
-      topics:
-        - topic: /cmd_vel
-          type: geometry_msgs/msg/Twist
-          class: control
-          activation: always
-          max_bytes: 128
+  export:
+    topics:
+      - topic: /hardware/e_stop
+        type: std_msgs/msg/Bool
+        class: control
+        max_bytes: 64
+    services:
+      - service: /hardware/e_stop_trigger
+        type: std_srvs/srv/Trigger
+        timeout_s: 2.0
+        max_request_bytes: 1024
+        max_response_bytes: 4096
+  import:
+    namespace: /autonomous
+    topics:
+      - topic: /cmd_vel
+        type: geometry_msgs/msg/Twist
+        class: control
+        activation: always
+        max_bytes: 128
+```
+
+The application world's file takes the e-stop under the robot's namespace and sends the command:
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/husarion/ros2-airlock-release/main/schema/airlock.schema.json
+schema: 12
+airlock:
+  world: { name: application, protected: false }
+  peer: { name: embedded }
+  ipc: { dir: /run/airlock, listener: embedded }
+  import:
+    namespace: /my_robot
+    topics:
+      - topic: /hardware/e_stop
+        type: std_msgs/msg/Bool
+        activation: always
+        max_bytes: 64
+    services:
+      - service: /hardware/e_stop_trigger
+        type: std_srvs/srv/Trigger
+  export:
+    topics:
+      - topic: /cmd_vel
+        type: geometry_msgs/msg/Twist
+        max_bytes: 128
 ```
 
 ```bash
 # on the robot's host, as root: the newest e-stop message with its evidence
-ros2 airlock sample /hardware/e_stop -c /etc/airlock/airlock.yaml
+ros2 airlock sample /hardware/e_stop -c /etc/airlock/embedded.yaml
 # just the value, the way `ros2 topic echo --field` prints it
-ros2 airlock sample /hardware/e_stop -c /etc/airlock/airlock.yaml --field data
+ros2 airlock sample /hardware/e_stop -c /etc/airlock/embedded.yaml --field data
 # call a service the embedded half serves (its fixed request is sent)
-ros2 airlock call /hardware/e_stop_trigger -c /etc/airlock/airlock.yaml
+ros2 airlock call /hardware/e_stop_trigger -c /etc/airlock/embedded.yaml
 # what the fleet last sent the robot, read in the embedded world
-ros2 airlock sample /autonomous/cmd_vel -c /etc/airlock/airlock.yaml --field linear.x
+ros2 airlock sample /autonomous/cmd_vel -c /etc/airlock/embedded.yaml --field linear.x
 # the graph the half sees
-ros2 airlock graph -c /etc/airlock/airlock.yaml
+ros2 airlock graph -c /etc/airlock/embedded.yaml
 ```
 
 The sample is the lane's newest message, read by the half inside its own world, with `publishers`, `latched` (the half saw a message older than its reader, which is how a latched topic looks) and `age_s` beside it. `latched` describes the message you got, not the topic: a latched topic whose value changed after the reader started (an e-stop reset, say) answers `latched: false`, because that copy arrived live. To tell an on-change latched topic, where any age is current, from a periodic topic that went silent, read `durability` instead: it is `transient_local` when every publisher of the topic is. A lane this world carries out does not change: the sample reads its source here, starts no flow and moves no counter of the wall (a lane delivered into this world is the case below, where a sample is demand for its wait). `/hardware/e_stop` is listed under `retain` (from engine 1.26.1), so the half keeps a reader on it all the time and answers from the newest message that reader took, marked `retained: true`, with `age_s` counted from when it arrived; the next section says why a polled latched topic wants that.
@@ -79,13 +102,13 @@ Who connects decides what they get:
 - the half's own uid gets what the wall already gives the other world: samples of carried lanes and calls of the wall's own services named in `calls`, never an `api.local` name (`trust_own_uid: true` gives it the whole block, and `check` warns about that on the half of a protected world);
 - every other uid is disconnected before a byte of its request is read.
 
-A host call goes through a client the half owns, never through the wall's lane, so it needs no application half and arms nothing. Every call is written to `api_<world>.jsonl` in the half's forensics directory with the caller's uid, the request id and the outcome. A request id is executed at most once per half start: a retry that names it gets the first call's outcome back, marked `duplicate`, and the service does not run again. A reply that the half had to make up (the server did not answer in time, no server matched, the half was stopping) says so in `outcome: synthesized` with the reason and whether the request may have executed.
+A host call goes through a client the half owns, never through the wall's lane, so it needs no application half and arms nothing. The same holds for a sample, a watch and a retained name: the socket reads and calls the half's own world, and works with the other half stopped, before any session, and whatever the other half's file accepts. Every call is written to `api_<world>.jsonl` in the half's forensics directory with the caller's uid, the request id and the outcome. A request id is executed at most once per half start: a retry that names it gets the first call's outcome back, marked `duplicate`, and the service does not run again. A reply that the half had to make up (the server did not answer in time, no server matched, the half was stopping) says so in `outcome: synthesized` with the reason and whether the request may have executed.
 
 `api.local.services` (and `api.local.topics`) names what the host may reach and the wall does not carry: the fleet never sees these names, the entry needs a `type` and a `purpose`, and doctor lists each one as `api.local_call_enabled` so nobody is surprised that the host can call it. Above, the e-stop reset is such a name: the watchdog may release the latch, the fleet may not.
 
 ### Lanes the fleet sends into the robot (engine 1.27.0)
 
-A lane the peer delivers into the half's world can be sampled too, by the name it has in that world: above, the fleet's `/cmd_vel` arrives in the embedded world as `/autonomous/cmd_vel`, and that is the name to ask for and to list in `samples` or `retain`. The half reads it through a reader of its own on that name, so it sees what the robot's nodes see, its own publication of the lane included. The fleet's name `/cmd_vel` means nothing in the embedded world and answers `not_carried`. A sample is demand for its wait: a lazy lane nobody in the embedded world asks for activates for the sample and goes idle two polls after the sample's reader is gone; the reply's `demand` and `activated_s` say whether the sample woke it. (Engine 1.29.0; before it a sample was never demand, and a sample of such a lane answered `timeout`.) The same holds on the application half for a robot lane the application world does not subscribe: `airlock_api sample --world application` of it answers the robot's value. A sample never pauses a flowing lane for its real subscribers either; when the last of them leaves, the lane deactivates 1 to 2 s later (engine 1.28.0; 0 to 1 s before it), and up to 2 s later than that if a sample's reader was released just before and is still matched. The peer half applies at most one activation change per lane per 2 s, so a sample that comes right after its lane went idle can wait that spacing out; when its wait ends first the reply says so: "the lane went idle N s before this sample; the peer applies one activation change per lane per 2 s: ask again or use --wait 5". What sample demand can cost is bounded: per admitted uid at most `rate.samples.per_s` times the 10 s wait cap lanes are held by samples at once (50 at the defaults `per_s: 5`, with the bucket's `burst` of 10 as a first-second transient), and two knobs shrink it, `samples` (what a sample may read at all) and `rate.samples`. A sample whose lane the source half will not carry can hold that lane unconfirmed past its 15 s grace when two samples follow each other, and the lane row then reads `degraded` for as long as someone keeps asking. A name listed in `retain` is standing demand on a lane delivered into this world: the lane carries at its source's rate for as long as the entry exists, and `check` prints `retain holds lane <name> active` for it (engine 1.29.0). The name is known from the config from the moment the half starts: before the fleet publishes it at all, a sample answers `no_publisher` (or `timeout`), as for any lane without a publisher, never `not_carried`, and a name listed in `retain` reads `waiting` under `api.retained` and gets its reader once the lane's publisher appears in the embedded world (engine 1.27.1; 1.27.0 answered `not_carried` until the fleet first advertised the lane).
+A lane the peer delivers into the half's world can be sampled too, by the name it has in that world: above, the application world's `/cmd_vel` arrives in the embedded world as `/autonomous/cmd_vel`, because the embedded file's `import.namespace` puts it there, and that is the name to ask for and to list in `samples` or `retain`. The half reads it through a reader of its own on that name, so it sees what the robot's nodes see, its own publication of the lane included. The fleet's name `/cmd_vel` means nothing in the embedded world and answers `not_carried`. A sample is demand for its wait: a lazy lane nobody in the embedded world asks for activates for the sample and goes idle two polls after the sample's reader is gone; the reply's `demand` and `activated_s` say whether the sample woke it. (Engine 1.29.0; before it a sample was never demand, and a sample of such a lane answered `timeout`.) The same holds on the application half for a robot lane the application world does not subscribe: `airlock_api sample --world application` of it answers the robot's value. A sample never pauses a flowing lane for its real subscribers either; when the last of them leaves, the lane deactivates 1 to 2 s later (engine 1.28.0; 0 to 1 s before it), and up to 2 s later than that if a sample's reader was released just before and is still matched. The peer half applies at most one activation change per lane per 2 s, so a sample that comes right after its lane went idle can wait that spacing out; when its wait ends first the reply says so: "the lane went idle N s before this sample; the peer applies one activation change per lane per 2 s: ask again or use --wait 5". What sample demand can cost is bounded: per admitted uid at most `rate.samples.per_s` times the 10 s wait cap lanes are held by samples at once (50 at the defaults `per_s: 5`, with the bucket's `burst` of 10 as a first-second transient), and two knobs shrink it, `samples` (what a sample may read at all) and `rate.samples`. A sample whose lane the source half will not carry can hold that lane unconfirmed past its 15 s grace when two samples follow each other, and the lane row then reads `degraded` for as long as someone keeps asking. A name listed in `retain` is standing demand on a lane delivered into this world: the lane carries at its source's rate for as long as the entry exists, and `check` prints `retain holds lane <name> active` for it (engine 1.29.0). The name is known from the config from the moment the half starts: before the fleet publishes it at all, a sample answers `no_publisher` (or `timeout`), as for any lane without a publisher, never `not_carried`, and a name listed in `retain` reads `waiting` under `api.retained` and gets its reader once the lane's publisher appears in the embedded world (engine 1.27.1; 1.27.0 answered `not_carried` until the fleet first advertised the lane).
 
 ### NaN and infinite values (engine 1.27.1)
 
@@ -102,6 +125,12 @@ A `calls` item may be `{service: <name>, request: <the request's fields>}`, and 
 ### A budget per caller (engine 1.27.0)
 
 The rate limits under `api.rate` apply to each uid on its own: a tool running as one uid that spends its budget is refused `rate`, while the watchdog running as root still gets its full budget. A uid that has held no connection for 60 seconds starts with a full budget again. The status lists every uid with its tokens and refusals under `api.uids`.
+
+### What the peer offers (engine 1.33.0)
+
+`ros2 airlock graph --offered` (and `airlock_api graph --offered`) prints the offer catalog: every topic, service and action the other half offers in the current session, with its type, whether this half's file accepts it, and the terms the two files agree on. It is the list to pick from when you add an `import` entry. It reads the socket's `offers` operation, which any uid the socket already admits may call, with no key of its own. Filter it with `--kind`, `--name <glob>` and `--state offered|accepted|active`, and pick `--format text`, `yaml` or `json`.
+
+A few things to know. The catalog lists only what the other file offers, never the other world's whole graph, and never what the other side would accept from you. A name offered by a glob shows up while its publisher or server runs and goes when it stops. With no session it reads `session: down` and is empty. Right after a connect it reads `complete: false` until the first round of offers has arrived. It holds at most `import.max_offers` entries (4096 by default) and reads `truncated: true` past that, although a name your file accepts is never dropped. Every string in it comes from the other half, so treat it as untrusted text. The status file counts it under `catalog` (`entries`, `seq`, `complete`, `round_s`, `truncated`): a reader that already polls the status asks for `offers` again only when `seq` moves. A reply is cut at a whole entry under the socket's size cap; follow `next` (pass it back as `after`) until it is gone, as the client does for you.
 
 ## Watching a retained lane (engine 1.28.0)
 
@@ -133,16 +162,18 @@ Host automation can send one goal to an action without a ROS participant of its 
 The action has to be listed in `api.actions` of the half whose world serves it, with the longest a goal may run:
 
 ```yaml
-worlds:
-  application:
+# the application half's file
+airlock:
+  world:
+    name: application
     api:
       socket: /run/husarion-airlock-application/api/api.sock
       actions:
-        - action: /navigate_to_pose
-          type: nav2_msgs/action/NavigateToPose
-          purpose: "the Cockpit map's go here"
-          max_duration_s: 600
-          goal_constraints: { pose.header.frame_id: map }
+          - action: /navigate_to_pose
+            type: nav2_msgs/action/NavigateToPose
+            purpose: "the Cockpit map's go here"
+            max_duration_s: 600
+            goal_constraints: { pose.header.frame_id: map }
 ```
 
 ```bash
@@ -153,7 +184,7 @@ airlock_api action /navigate_to_pose --socket /run/husarion-airlock-application/
 airlock_api cancel /navigate_to_pose 3f2a... --socket /run/husarion-airlock-application/api/api.sock
 ```
 
-An entry names an action whose server lives in this half's world: an exact action entry of a direction from this world (write only `action` and the bounds; the type is the entry's), or a local action the wall does not carry at all, with its `type` and a `purpose` doctor and the audit print. Nav2 runs in the application world, so the application half gets an `api:` block of its own for it; its socket lives in a directory only that half sees, and nothing in that block reads the embedded world (`check` refuses an action the wall delivers into a world, since its server is in the other one). The engine has no type-erased action client on Humble, so a half on Humble refuses an `api.actions` block of its own world by name at start. `check` on a Humble image refuses it only for the half it is told about: `airlock_half --check --world application -c airlock.yaml` (or `ros2 airlock check airlock.yaml --world application`) refuses the application world's block, and reports another world's block, or every block when no `--world` is given, as the note `api.actions_humble`, so one file shared by a Humble embedded half and a Jazzy application half checks on both.
+An entry names an action whose server lives in this half's world: an exact `export.actions` entry of this file (write only `action` and the bounds; the type is the entry's), or a local action the wall does not carry at all, with its `type` and a `purpose` doctor and the audit print. Nav2 runs in the application world, so the application half's file gets an `api:` block of its own for it; its socket lives in a directory only that half sees, and nothing in that block reads the embedded world (`check` refuses an action this file imports, since its server is in the other world). The engine has no type-erased action client on Humble, so a half on Humble refuses an `api.actions` block of its own world by name at start. `check` on a Humble image refuses it only when it is told the file is that half's: `airlock_half --check --world application -c application.yaml` (or `ros2 airlock check application.yaml --world application`) refuses the block, and without `--world` it is the note `api.actions_humble`, so a file checked on another release's image than the one its half runs still checks.
 
 Only root may drive an action unless its entry's own `allow_uids` lists more uids; `api.allow_uids` and `trust_own_uid` never extend to actions. `max_duration_s` is required: when it runs out the half cancels the goal and ends the stream with `status: timeout`. `goal:` fixes the goal (a request may omit it, or send it field for field the same; anything else is refused `not_allowed`), and `goal_constraints:` pins single fields while the rest stays free: after the half has built the goal, each listed path must hold its value, else the goal is refused `not_allowed` naming the path. One entry takes one or the other.
 
@@ -200,7 +231,7 @@ A contract stays served for two engine minor releases or six months after its su
 An adapter is a program on the robot's host that speaks a protocol of its own outward (VDA 5050 over MQTT, a fleet manager) and reaches the robot only through a half's socket. Declare the ones you expect in `api.adapters`, and have each one state its name on its requests:
 
 ```yaml
-# in worlds.application.api
+# in the application file's world.api
 allow_uids: [10010]
 adapters:
   - { name: vda5050, uid: 10010, purpose: the VDA 5050 master control's orders }
@@ -238,15 +269,15 @@ An item reads `ok`, `missing` (not in the half's graph, no publisher or server, 
 
 ## Every key of the `api:` block
 
-Each world may carry its own `api:` block under `worlds.<world>`; the half of that world serves it. `airlock_half --constants` prints the defaults under `api` ([constants contract](constants-contract.md)).
+Each half's file may carry an `api:` block under `world`; that half serves it. `airlock_half --constants` prints the defaults under `api` ([constants contract](constants-contract.md)).
 
 | Key | Default | Meaning |
 | -- | -- | -- |
 | `socket` | none, required | Absolute path of the socket, at most 107 bytes with a file name of at most 72. Its directory must exist, belong to the half's uid or root and be writable by nobody else. |
 | `allow_uids` | `[]` | Up to 16 uids that get the whole block, as root does. |
 | `trust_own_uid` | `false` | Gives the half's own uid the whole block too; `check` warns about it on the half of a protected world. |
-| `samples` | `carried` | What a sample may read. `carried` admits every lane the half holds: each topic a direction from this world carries (an exact entry or a name one of its globs admits) and, from 1.27.0, each destination name a direction into this world delivers. A list of exact names admits only those, and each must be such a lane. |
-| `calls` | `[]` (nothing callable) | Exact service names the host may call: a service entry of a direction from this world (its server lives here) or an `api.local.services` name. An item may be `{service: <name>, request: <fields>}` to fix the request (1.27.0). Actions and globs are not callable. |
+| `samples` | `carried` | What a sample may read. `carried` admits every lane the half holds: each topic this file exports (an exact entry or a name one of its globs admits) and, from 1.27.0, each name an `import` entry delivers into this world. A list of exact names admits only those, and each must be such a lane. |
+| `calls` | `[]` (nothing callable) | Exact service names the host may call: an `export.services` entry of this file (its server lives here) or an `api.local.services` name. An item may be `{service: <name>, request: <fields>}` to fix the request (1.27.0). Actions and globs are not callable. |
 | `retain` | `[]` | Up to 16 exact topic names, each with a standing reader for the half's whole run, so a sample costs the world nothing (1.26.1). Each must be sampleable and its entry's `max_bytes` within `max_raw_sample_bytes`. From 1.28.0 also an `api.local.topics` name, and every retained name is watchable. From 1.29.0 the reader of a lazy lane delivered into this world is standing demand: that lane stays active while the entry exists. |
 | `max_watchers` | 4 (1 to 16) | Watch streams at once (1.28.0); one is kept for root. |
 | `max_watch_names` | 8 (1 to 32) | Names one watch may carry. |
@@ -269,7 +300,7 @@ Each world may carry its own `api:` block under `worlds.<world>`; the half of th
 | `rate.calls` | `{per_s: 2, burst: 4}` | The same for calls. |
 | `rate.graph` | `{per_s: 10, burst: 10}` | The same for `graph`. |
 
-A name under `api.local` must be one the wall does not touch in this world, neither carried out of it nor delivered into it, so a local entry can never become a way across the wall that the directions do not name.
+A name under `api.local` must be one the wall does not touch in this world, neither carried out of it nor delivered into it, so a local entry can never become a way across the wall that the `export` and `import` blocks do not name.
 
 ## The verbs and the native client
 
@@ -278,7 +309,7 @@ A name under `api.local` must be one the wall does not touch in this world, neit
 From engine 1.27.0 the three verbs run `airlock_api`, a small native program that speaks to the socket without starting Python or ROS (the image has it at `/opt/ros2_airlock/lib/ros2_airlock/airlock_api`). It takes the same arguments with the verb first, `airlock_api sample /hardware/e_stop --socket /run/airlock-embedded/api/api.sock`, prints the same output and exits with the same codes. Every GitHub Release also carries it as one statically linked file per architecture, `airlock_api-<version>-linux-amd64` and `airlock_api-<version>-linux-arm64`, each with a `.sha256` beside it. It needs no ROS install and no shared library, so a host installs it by copying that file. From 1.28.1 on it is built against musl with yaml-cpp built in, so it carries no glibc and runs on any Linux of its architecture:
 
 ```bash
-v=1.32.0; a=arm64
+v=1.33.0; a=arm64
 curl -LO https://github.com/husarion/ros2-airlock-release/releases/download/v$v/airlock_api-$v-linux-$a
 curl -LO https://github.com/husarion/ros2-airlock-release/releases/download/v$v/airlock_api-$v-linux-$a.sha256
 sha256sum -c airlock_api-$v-linux-$a.sha256 && install -m 0755 airlock_api-$v-linux-$a /usr/local/bin/airlock_api
@@ -287,7 +318,7 @@ airlock_api --version
 
 | Flag | Meaning |
 | -- | -- |
-| `--world <w>` | the half to ask, when both worlds have an `api:` block |
+| `--world <w>` | the half to ask; it must equal the file's `world.name` |
 | `--wait <s>` | `sample`: seconds to wait for a message (default 2, at most 10) |
 | `--fresh` | `sample`: read a lane listed in `api.retain` through a new reader of its own instead of the kept copy (1.26.1) |
 | `--nonfinite string\|null` | `sample`, `watch`: write a NaN or infinite float as the string `"NaN"`, `"Infinity"`, `"-Infinity"` (default) or as null (1.27.1) |
@@ -339,7 +370,7 @@ A watch falls back the same way when it cannot connect, when its stream ends wit
 
 ## Status and forensics directories of their own
 
-Both halves write into `ipc.dir` and `forensics.dir` by default, which both containers share. `worlds.<w>.status_dir` and `worlds.<w>.forensics_dir` give one half directories of its own (absolute paths, created 0700 when missing, refused at start with `dirs.permissions` when another uid owns them or anyone else may read or write them): the half's `status_<world>.json` lands in its `status_dir`, its audit rings, black box, violation ring, api audit file and history ring in its `forensics_dir`. Mount each into that half's container only and the other half can no longer write the files a root reader trusts. A reader takes the path from the config: `airlock doctor`, `top`, `api`, `history` and `trace` do, and every one of them also takes `--status <world>=<path>`. The two keys are fixed at start: a reload that moves either is refused in place, naming the key. `check` warns `dirs.shared` when the listener's own directory still lies under `ipc.dir` or the other half's directory, which would close nothing.
+Both halves write into `ipc.dir` and `forensics.dir` by default, which both containers share. `world.status_dir` and `world.forensics_dir` in a half's file give that half directories of its own (absolute paths, created 0700 when missing, refused at start with `dirs.permissions` when another uid owns them or anyone else may read or write them): the half's `status_<world>.json` lands in its `status_dir`, its audit rings, black box, violation ring, api audit file and history ring in its `forensics_dir`. Mount each into that half's container only and the other half can no longer write the files a root reader trusts. A reader takes the path from the half's file: `airlock doctor`, `top`, `api`, `history` and `trace` do, and every one of them also takes `--status <world>=<path>`. The two keys are fixed at start: a reload that moves either is refused in place, naming the key. `check` warns `dirs.shared` when the listener's own directory still lies under `ipc.dir` or the other half's directory, which would close nothing.
 
 ## What it costs the control lanes
 
@@ -347,7 +378,7 @@ Nothing on the engine's side of the wall: the requests run on one thread, `alk-a
 
 The world pays for each sample, though: every participant in it, the driver's nodes included, processes the reader's arrival and departure. On a Lynx (Raspberry Pi 4) one sample of the e-stop cost the driver container 30 to 40 ms of CPU, so a tool that samples continuously at the default limit of 5 a second costs the driver about 17 % of one core, and one a second about 4 %, while `/tf` latency did not move. That is still far cheaper than a `ros2 topic echo --once`, whose fresh participant cost the same driver about 1.3 s of CPU per read.
 
-The remedy for a topic a tool polls, the latched control topics above all, is `api.retain` (engine 1.26.1): list the topic there and the half creates one reader for it once a publisher of it appears and keeps it for its whole run, so a sample of it creates nothing in the world and the driver pays nothing per sample. The reader is one more endpoint in the world for as long as the half runs, which is why the list is explicit (at most 16 names, each an exact topic entry this world carries out or, from 1.27.0, the destination name of one delivered into it, which `samples` allows and whose `max_bytes` fits `api.max_raw_sample_bytes`); `check` lists the retained lanes and that cost. A retained answer is the newest message the reader took, never an older one: before the first message arrives a sample waits for it up to `--wait` and then answers `no_publisher` or `timeout`, and while a participant rebuild has the reader down it answers `blind`. From engine 1.29.1 the half notices a retained name's first publisher on its once-a-second graph sweep, so the reader is created up to 1 s after the publisher appears (up to 100 ms before): a volatile publisher's messages of that first second are not retained, and a watch opened before the publisher appears gets its first message up to 1 s later. A latched (transient local) publisher loses nothing, since the reader still gets its last message; a tool that publishes a volatile message once and expects the half to hold it should publish it again, or latch it. Two retries move with it: a graph question about a retained name that failed, and a standing reader whose creation failed (a type this image cannot load, an rmw refusal), are tried again when the graph next changes for that name, on a reload, on a rebuild, or at the latest on the 5 s resync, no longer every 100 ms. `--fresh` (`"fresh": true` on the socket) still reads through a new reader of its own, at the old cost. For a topic you do not retain, poll no faster than you need: set `api.rate.samples` to `{ per_s: 1, burst: 5 }` on a robot whose tools poll, and read state the status file already carries (health, the lane rows, `last_sample_age_s`) from `graph` instead of a sample.
+The remedy for a topic a tool polls, the latched control topics above all, is `api.retain` (engine 1.26.1): list the topic there and the half creates one reader for it once a publisher of it appears and keeps it for its whole run, so a sample of it creates nothing in the world and the driver pays nothing per sample. The reader is one more endpoint in the world for as long as the half runs, which is why the list is explicit (at most 16 names, each an exact topic entry this file exports or, from 1.27.0, the name an `import` entry delivers into this world, which `samples` allows and whose `max_bytes` fits `api.max_raw_sample_bytes`); `check` lists the retained lanes and that cost. A retained answer is the newest message the reader took, never an older one: before the first message arrives a sample waits for it up to `--wait` and then answers `no_publisher` or `timeout`, and while a participant rebuild has the reader down it answers `blind`. From engine 1.29.1 the half notices a retained name's first publisher on its once-a-second graph sweep, so the reader is created up to 1 s after the publisher appears (up to 100 ms before): a volatile publisher's messages of that first second are not retained, and a watch opened before the publisher appears gets its first message up to 1 s later. A latched (transient local) publisher loses nothing, since the reader still gets its last message; a tool that publishes a volatile message once and expects the half to hold it should publish it again, or latch it. Two retries move with it: a graph question about a retained name that failed, and a standing reader whose creation failed (a type this image cannot load, an rmw refusal), are tried again when the graph next changes for that name, on a reload, on a rebuild, or at the latest on the 5 s resync, no longer every 100 ms. `--fresh` (`"fresh": true` on the socket) still reads through a new reader of its own, at the old cost. For a topic you do not retain, poll no faster than you need: set `api.rate.samples` to `{ per_s: 1, burst: 5 }` on a robot whose tools poll, and read state the status file already carries (health, the lane rows, `last_sample_age_s`) from `graph` instead of a sample.
 
 ## Where to look
 

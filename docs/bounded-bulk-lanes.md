@@ -35,54 +35,84 @@ The cap keeps the newest sample. When a publisher sends faster than the cap allo
 
 ## Change a class or a cap
 
+Class and cap are terms both halves' files may state, and the stricter value wins. A pair of files where the robot's file sets every class and cap, and the application file only accepts the lanes:
+
 ```yaml
 # yaml-language-server: $schema=https://raw.githubusercontent.com/husarion/ros2-airlock-release/main/schema/airlock.schema.json
-schema: 11
+schema: 12
 airlock:
+  world: { name: embedded, protected: true }
+  peer: { name: application }
   ipc: { dir: /run/airlock, listener: embedded, queue_depth: 2 }
   bulk_max_bytes_per_s: 4194304 # the default, written out: every bulk lane without its own cap
-  worlds: { embedded: { protected: true }, application: { protected: false } }
-  directions:
-    - from: embedded
-      to: application
-      namespace: /lynx_0001
-      tf: { namespaced: true }
-      topics:
-        - topic: /odometry/filtered
-          type: nav_msgs/msg/Odometry
-          max_bytes: 4096
-        - topic: /camera/color/image_raw/compressed
-          type: sensor_msgs/msg/CompressedImage
-          max_bytes: 524288
-        - topic: /camera/depth/points
-          type: sensor_msgs/msg/PointCloud2
-          max_bytes: 2097152
-          max_bytes_per_s: 16777216 # 16 MiB/s: this robot has the CPU for it
-        - topic: /map
-          type: nav_msgs/msg/OccupancyGrid
-          max_bytes: 1048576
-          max_bytes_per_s: 0 # a map changes rarely: no cap
-        - topic: /lights/frame
-          type: sensor_msgs/msg/Image
-          max_bytes: 16384
-          class: normal # a small image that drives the lights: never behind camera traffic
-      services:
-        - service: /hardware/e_stop_trigger
-          type: std_srvs/srv/Trigger
-          timeout_s: 2.0
-          max_request_bytes: 1024
+  export:
+    topics:
+      - topic: /odometry/filtered
+        type: nav_msgs/msg/Odometry
+        max_bytes: 4096
+      - topic: /camera/color/image_raw/compressed
+        type: sensor_msgs/msg/CompressedImage
+        max_bytes: 524288
+      - topic: /camera/depth/points
+        type: sensor_msgs/msg/PointCloud2
+        max_bytes: 2097152
+        max_bytes_per_s: 16777216 # 16 MiB/s: this robot has the CPU for it
+      - topic: /map
+        type: nav_msgs/msg/OccupancyGrid
+        max_bytes: 1048576
+        max_bytes_per_s: 0 # a map changes rarely: no cap
+      - topic: /lights/frame
+        type: sensor_msgs/msg/Image
+        max_bytes: 16384
+        class: normal # a small image that drives the lights: never behind camera traffic
+    services:
+      - service: /hardware/e_stop_trigger
+        type: std_srvs/srv/Trigger
+        timeout_s: 2.0
+        max_request_bytes: 1024
+    tf: {}
 ```
 
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/husarion/ros2-airlock-release/main/schema/airlock.schema.json
+schema: 12
+airlock:
+  world: { name: application, protected: false }
+  peer: { name: embedded }
+  ipc: { dir: /run/airlock, listener: embedded, queue_depth: 2 }
+  import:
+    namespace: /lynx_0001
+    topics:
+      - topic: /odometry/filtered
+      - topic: /camera/color/image_raw/compressed
+      - topic: /camera/depth/points
+      - topic: /map
+      - topic: /lights/frame
+    services:
+      - service: /hardware/e_stop_trigger
+        type: std_srvs/srv/Trigger
+    tf: { namespaced: true }
+```
+
+How the two files combine:
+
+- `max_bytes`, `max_bytes_per_s` and `max_hz`: the lower stated value. The application file states none here, so the robot's values hold, and `limited_by` in the status reads `peer` on the application side. An application file that writes a lower value lowers the lane; a higher one has no effect, and `check --peer` and doctor say so (`pair.narrowed`).
+
+- `class`: the more restricted of the two, in the order `control`, `normal`, `bulk`. An entry that states no class contributes none, so here the robot's file decides. When neither file states a class, it is derived once from what both halves sent each other: the lower of the two `bulk_threshold_bytes`, the lower of the two `bulk_max_bytes_per_s`, and whether either half's bulk type list holds the type. Both halves therefore always arrive at the same class.
+
 - Raise one lane's cap with `max_bytes_per_s` on its entry. The value is 0 for no cap, or 65536 and more.
+
 - Lift a cap with `max_bytes_per_s: 0`.
+
 - Change the cap of every bulk lane with `airlock.bulk_max_bytes_per_s`.
+
 - Keep a bulk-typed topic out of the bulk class with `class: normal`, or put any topic in it with `class: bulk`.
 
-A cap or class change is applied on reload (SIGHUP) without dropping the lane. Only `bulk_threads` needs a restart.
+A cap or class change is applied when the half whose file changed reloads (SIGHUP, or `ros2 airlock reload -c <file>`). A lane whose agreed terms change is re-created on both halves under its new terms, a brief gap; a lane whose terms stay the same is untouched. Only `bulk_threads` needs a restart.
 
 ## See the plan before you deploy
 
-`ros2 airlock check <file> --plan` prints every entry's class, the reason and the cap it runs at. For the file above:
+`ros2 airlock check <file> --peer <other file> --plan` prints every lane's class, the reason and the cap it runs at, from both files. For the pair above:
 
 ```text
 embedded -> application  topic /odometry/filtered  class: normal  class_reason: max_bytes  cap: unlimited  (promoted to bulk past 262144 B)
@@ -92,10 +122,12 @@ embedded -> application  topic /map  class: bulk  class_reason: max_bytes  cap: 
 embedded -> application  topic /lights/frame  class: normal  class_reason: explicit  cap: unlimited
 embedded -> application  topic /tf  class: control  class_reason: tf  cap: unlimited
 embedded -> application  topic /tf_static  class: control  class_reason: tf  cap: unlimited
+embedded -> application  topic /tf  class: control  class_reason: tf  cap: unlimited
+embedded -> application  topic /tf_static  class: control  class_reason: tf  cap: unlimited
 embedded -> application  service /hardware/e_stop_trigger  class: control  class_reason: service
 ```
 
-A glob prints `class: per-lane`. A bulk entry with `activation: always` is accepted, and `check` notes it as a standing cost: it takes from the start whether or not anyone subscribes.
+`/tf` and `/tf_static` print once for each of the two tf modes (`namespaced` and `merged`) that an `export.tf` block offers; the `lane tf` lines below the notes say which mode the pair carries. A glob prints `class: per-lane`. A bulk entry with `activation: always` is accepted, and `check` notes it as a standing cost: it takes from the start whether or not anyone subscribes.
 
 `ros2 airlock check <file> --plan --format json` prints the same as one JSON document, for a tool that shows the plan before a file is applied; its keys and values are in [the check plan contract](check-plan-contract.md).
 
@@ -125,7 +157,7 @@ The history records `class_promoted` when a lane moves to bulk while it runs, an
 ## What doctor says
 
 - `lane.cap_dropping`: the cap dropped more than 10 % of the samples a lane was offered. The lane still delivers the newest sample; if you need more of them, raise `max_bytes_per_s` on its entry or lower the publisher's rate.
-- `lane.cap_exceeded_by_peer`: the destination half dropped frames because the other half sent more than twice the lane's cap. A half running the same config never does that, so look at the other half.
+- `lane.cap_exceeded_by_peer`: the destination half dropped frames because the other half sent more than twice the lane's cap. An honest half never does that, since both halves open the lane on the same agreed cap, so look at the other half.
 
 ## Threads and CPU
 
@@ -133,4 +165,4 @@ The bulk lanes' source callbacks run on the bulk executor's threads, named `alk-
 
 ## A peer that ignores the cap
 
-The destination half of an inbound lane checks the same cap on arrival, with twice the cap as its bound. An application half that sends more is dropped at that bound, each excess counts as a `cap_exceeded` strike, and repeated strikes (17 within 10 s) retire the peer as `peer_invalid`, the same escalation as for invalid frames. While a reload is in flight on one half the bound still drops but never strikes, so lowering a cap cannot cost you the session. A peer cannot raise a lane's class either: each half computes the class from its own file.
+The destination half of an inbound lane checks the same cap on arrival, with twice the cap as its bound. An application half that sends more is dropped at that bound, each excess counts as a `cap_exceeded` strike, and repeated strikes (17 within 10 s) retire the peer as `peer_invalid`, the same escalation as for invalid frames. A reload cannot make an honest half strike: the channel's name carries a digest of the agreed terms, so a frame only arrives on a channel both halves opened on the same cap. A peer cannot raise a lane above what this half's own file states either, because every term takes the stricter of the two values.

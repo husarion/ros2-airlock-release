@@ -2,24 +2,39 @@
 
 From engine 1.31.0 a half of the airlock can run secured, and from 1.32.0 either world of a pair can be secured, or both. In a secured world only peers holding a certificate from that world's CA can discover, read or command the robot's API through the airlock, and traffic between the half and those peers is encrypted. On Fast DDS and Cyclone DDS the mechanism is OMG DDS-Security through SROS2 enclaves; on Zenoh it is mutual TLS at a router on the robot, with access rules keyed on certificate names. The usual case, and the one this page describes, secures the world on the network (`application` in the examples) and leaves the world that stays on the robot's host (`embedded`) as it is: no certificate, no key, no change. [Secure both worlds](#secure-both-worlds) says what changes when both are secured.
 
+Each half's file carries the `security` assertion of its own world. The robot's file:
+
 ```yaml
 # yaml-language-server: $schema=https://raw.githubusercontent.com/husarion/ros2-airlock-release/main/schema/airlock.schema.json
-schema: 11
+schema: 12
 airlock:
+  world:
+    name: embedded
+    protected: true
+    security: "off"       # the embedded world never carries security configuration
+  peer: { name: application }
   ipc: { dir: /run/airlock, listener: embedded, queue_depth: 2 }
-  worlds:
-    embedded:
-      protected: true
-      security: "off"       # the embedded world never carries security configuration
-    application:
-      protected: false
-      security: required    # this half refuses to start unless its world is secured
-  directions:
-    - from: embedded
-      to: application
-      namespace: /panther_1234
-      topics:
-        - topic: /battery_state
+  export:
+    topics:
+      - topic: /battery_state
+```
+
+The application world's file, the one whose grant is rendered:
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/husarion/ros2-airlock-release/main/schema/airlock.schema.json
+schema: 12
+airlock:
+  world:
+    name: application
+    protected: false
+    security: required    # this half refuses to start unless its world is secured
+  peer: { name: embedded }
+  ipc: { dir: /run/airlock, listener: embedded, queue_depth: 2 }
+  import:
+    namespace: /panther_1234
+    topics:
+      - topic: /battery_state
 ```
 
 This page says what the secured mode covers and what it leaves to you. The commands, the files and the order in which they run are in the security guide that ships with the package, `share/ros2_airlock/security/README.md` under the package prefix (`ros2 pkg prefix ros2_airlock`), with the reference unit of the secured Zenoh router beside it. Where this page names a verb, that guide has its flags.
@@ -27,7 +42,7 @@ This page says what the secured mode covers and what it leaves to you. The comma
 ## What the secured mode covers
 
 - **Who can reach the API on the application side.** A DDS participant without a certificate from your CA, or with one from another CA, completes no handshake with the application half: it sees none of the bridged names, reads nothing and commands nothing. On Zenoh the robot's router refuses the TLS link of such a client.
-- **Two roles.** An `observer` reads every topic under the namespace of the direction into the secured world. An `operator` also publishes there and calls and serves every service and action there. A name outside the namespace is granted by its exact name. The roles are enforced by the middleware (the signed permissions documents on DDS, the router's rules on Zenoh), on top of the allowlist, which still bounds what crosses at all.
+- **Two roles.** An `observer` reads every topic under the secured world's `import.namespace`. An `operator` also publishes there and calls and serves every service and action there. A name outside the namespace is granted by its exact name. The roles are enforced by the middleware (the signed permissions documents on DDS, the router's rules on Zenoh), on top of the allowlist, which still bounds what crosses at all. The grant is rendered from the secured world's own file: its `export` sources and its `import` destinations.
 - **Encryption in transit to enrolled peers.** On DDS the rendered governance signs every RTPS message and encrypts discovery, liveliness, submessages and payloads. On Zenoh each link is TLS with a certificate on both sides.
 - **A start that cannot land open.** `security: required` makes the application half refuse to start, with an id (`airlock: refused: <id>: <text>`), unless its world is secured from files that `seal` recorded and that are unchanged. `security: off` makes a half refuse when security variables are present.
 - **A record of the sender's certificate where the airlock can be sure of it.** See [Who did what](#who-did-what-a-certificate-or-a-uid-never-a-person).
@@ -42,7 +57,7 @@ Read each point before you rely on the secured mode.
 - **Mixed DDS vendors.** Every DDS peer of a secured application world must use the DDS vendor of the airlock's application half. A secured Fast DDS participant and a secured Cyclone DDS participant did not authenticate each other in the tests behind this release (reported upstream). `airlock doctor` prints `security.single_vendor` as a reminder.
 - **A sender's name on Zenoh.** Zenoh authenticates links. The robot's router knows each peer's certificate name, but the application half has one link, to the router, and sees only the router's. Audit records on a Zenoh world carry no subject. Enrolling or revoking a peer restarts the router, and a revoked name is removed from the router's rules.
 - **The fleet domain's graph.** An observer sees the names and types of everything on the fleet domain, though no data outside the robot's namespace. A secured application half on Cyclone DDS adds one participant to that graph for its whole life, node `airlock_<world>_probe0`, with no topics, services or log output of its own: its periodic self-check runs there.
-- **An unenrolled host on Cyclone DDS with ROS 2 Humble or Jazzy.** Those releases ship Cyclone DDS 0.10.5, whose security handshake code can break when a handshake times out after 100 s while other handshakes are in progress. A host with credentials from another CA (or an expired or revoked peer) that stays on the fleet domain while others come and go can cause that. The fixed code is upstream but in no 0.10.x release yet. When it happens, Cyclone DDS either aborts the application half (exit 134, or as a container's first process exit 133 on arm64 and 139 on amd64, since the kernel ignores the abort signal there and the C library ends the process with a trap instruction instead; its status file keeps reading `running` with a timestamp that stops advancing), or stops admitting new peers. In the second case the application half notices once its next self-check runs and has been stuck for two minutes (a watch on its own self-check thread, armed on Fast DDS and Cyclone DDS halves only; on Zenoh the self-check waits for its router instead). The self-check runs every 5 minutes while the application world reads empty, so in the worst case the half admits no new peer for about 7 minutes (the self-check interval plus `AIRLOCK_HEAL_WEDGE_S`), and during that time its status reports an empty, healthy application world. It happens only while an untrusted host floods the fleet domain with handshakes, it ends on its own, and a Cyclone DDS with the upstream fix removes it. The half then writes `run: stopped` with `stop_reason` `recovery.heal_wedged` and exits 1. Either way the supervisor's restart brings it back, so run the half with a restart policy, as UGV OS does. Peers already connected keep their lanes until then. An application half with no direction into the embedded world runs no self-check and does not notice: it keeps its connected peers but admits no new one until it restarts. Lyrical's Cyclone DDS 11.0.1 and Fast DDS are not affected.
+- **An unenrolled host on Cyclone DDS with ROS 2 Humble or Jazzy.** Those releases ship Cyclone DDS 0.10.5, whose security handshake code can break when a handshake times out after 100 s while other handshakes are in progress. A host with credentials from another CA (or an expired or revoked peer) that stays on the fleet domain while others come and go can cause that. The fixed code is upstream but in no 0.10.x release yet. When it happens, Cyclone DDS either aborts the application half (exit 134, or as a container's first process exit 133 on arm64 and 139 on amd64, since the kernel ignores the abort signal there and the C library ends the process with a trap instruction instead; its status file keeps reading `running` with a timestamp that stops advancing), or stops admitting new peers. In the second case the application half notices once its next self-check runs and has been stuck for two minutes (a watch on its own self-check thread, armed on Fast DDS and Cyclone DDS halves only; on Zenoh the self-check waits for its router instead). The self-check runs every 5 minutes while the application world reads empty, so in the worst case the half admits no new peer for about 7 minutes (the self-check interval plus `AIRLOCK_HEAL_WEDGE_S`), and during that time its status reports an empty, healthy application world. It happens only while an untrusted host floods the fleet domain with handshakes, it ends on its own, and a Cyclone DDS with the upstream fix removes it. The half then writes `run: stopped` with `stop_reason` `recovery.heal_wedged` and exits 1. Either way the supervisor's restart brings it back, so run the half with a restart policy, as UGV OS does. Peers already connected keep their lanes until then. An application half whose file imports nothing runs no self-check and does not notice: it keeps its connected peers but admits no new one until it restarts. Lyrical's Cyclone DDS 11.0.1 and Fast DDS are not affected.
 - **One operator deceiving another.** An operator may publish on any name under the robot's namespace, the names the robot publishes included.
 - **Revoking the application half's own certificate.** The script revokes peers only. A leaked key of the half stays usable until its certificate ends (10 years by default); the remedy is a new CA and a new bundle for every peer.
 - **Revocation at other peers.** A revocation takes effect at the robot when the application half restarts; other peers keep accepting the certificate until their bundles are replaced. On Zenoh a revoked name is removed from the router's rules; there is no certificate revocation check.
@@ -74,7 +89,7 @@ From 1.32.0 both worlds of a pair may say `security: required`, and no world is 
 - **One CA per world.** `airlock-security-ca init` makes a CA directory for each secured world. The first `sign` records the render's world in it, and from then on `sign`, `bundle`, `revoke` and `verify` refuse another world's render or enclave with `security.ca_other_world`. A peer enrolled for one world holds a certificate the other world's participants do not trust, so it fails authentication there even on the same domain.
 - **One keystore root per world,** mounted into that world's half only. A half refuses a keystore that holds any private key but its own (`security.ca_key_present`), so one root mounted into both halves refuses both.
 - **The names carry the world.** The half is `/airlock/<world>`, a peer `/airlock/<world>/peers/<role>/<name>`, a secured Zenoh world's router `/airlock/<world>/router` with its files in `/var/lib/airlock-zenoh-router/<world>`. Each half's environment file sets `ROS_SECURITY_ENCLAVE_OVERRIDE=/airlock/<its world>`, and the half starts only on a sealed enclave whose role is `half` and whose name is its own world's; anything else is refused with `security.manifest_invalid`.
-- **Render each world by name.** `ros2 airlock security render --world <world>` is required. Rendering the world of the half named by `ipc.listener` when the direction into it has no namespace (the usual shape of the embedded world) warns `security.render.namespace_root`: every peer's rights then cover the whole domain, because the roles assume a namespaced world.
+- **Render each world from its own file.** `ros2 airlock security render --world <world> -c <that world's file>` is required. Rendering a world whose file has no `import.namespace` (the usual shape of the embedded world) warns `security.render.namespace_root`: every peer's rights then cover the whole domain, because the roles assume a namespaced world.
 - **Planning a grant.** `airlock_half --plan --grant` and `--check --grant` need `--world` when two worlds or none say `required`.
 - **When `airlock` starts the halves itself**, your shell's `ROS_SECURITY_*` variables go only to the one world that says `required` or a written `any`; a world with no `security` key gets none and starts unsecured. They go to neither world when both ask for security: put each world's variables in its own `env`. A `required` DDS world whose `env` has none stops the launcher with exit 2.
 
@@ -234,11 +249,11 @@ What that means for you:
 
 Run this once at acceptance and after every change of the CA, the allowlist or the enrolled peers. It is the procedure the release tests follow. Keep each result with the date.
 
-1. **The robot.** `ros2 airlock security check --enclave <keystore>/enclaves/airlock/application --domain <d> -c airlock.yaml` in the application half's environment exits 0 (or 3, with warnings you have read). The application half's status reads `security.state: secured` and an empty `security.failed`. `airlock doctor` prints `security.state` with your CA's fingerprint. On Zenoh, `check --router <dir> --render <render>` passes too.
+1. **The robot.** `ros2 airlock security check --enclave <keystore>/enclaves/airlock/application --domain <d> -c application.yaml` in the application half's environment exits 0 (or 3, with warnings you have read). The application half's status reads `security.state: secured` and an empty `security.failed`. `airlock doctor` prints `security.state` with your CA's fingerprint. On Zenoh, `check --router <dir> --render <render>` passes too.
 2. **An unenrolled peer.** From a fleet machine with no bundle, on the fleet domain, list the topics (`timeout -k 5 10 ros2 topic list --no-daemon`) and try to read a bridged topic. It sees none of the robot's names and reads nothing.
 3. **A certificate from another CA.** A peer whose bundle came from another robot's CA gets the same nothing.
 4. **An observer.** With an observer's bundle the peer reads the bridged topics. Its command does not reach the embedded world, its service call finds no server and its action goal is not accepted.
-5. **An operator.** With an operator's bundle the command reaches the embedded world, and on a direction with an `audit:` block the application half's audit ring records it (with the operator's certificate on Fast DDS).
+5. **An operator.** With an operator's bundle the command reaches the embedded world, and when the application file's `export` block has an `audit:` ring, the application half records it there (with the operator's certificate on Fast DDS).
 6. **A revoked peer.** Revoke a test peer, apply, restart the application half (on Zenoh, also the router): that peer now reads and commands nothing, and enrolling its name again is refused.
 7. **What leaves the robot.** On the application side, read `/rosout` with the observer's bundle while steps 2 and 3 run: no line names a file path, a uid, a certificate detail or a refusal id.
 
@@ -279,7 +294,7 @@ Every image Husarion publishes, the SBOM attached to it and every static `airloc
 | -- | -- | -- |
 | The CA directory (key, certificate, `ca_id`, the database and the CRL) | losing it means a new CA and a new bundle for every peer | into a shared or golden image: each robot's CA is its own |
 | The render directory's `enrolment.json` and `revoked.json` | the enrolled and the revoked names |  |
-| `airlock.yaml` | the allowlist the grants are rendered from |  |
+| the secured world's own file (`application.yaml` here) | the allowlist the grants are rendered from |  |
 | The application half's keystore with its manifest `airlock-security.json` and `subjects.json` (optional) | a lost one is replaced by `sign --live` with a fresh identity, and peers need no new bundle |  |
 
 A backup of the CA directory is as sensitive as the CA: keep it encrypted and offline. After a restore, `airlock-security-ca verify` checks that the keystore was issued by the restored CA, `ros2 airlock security check` judges the keystore, and `airlock check` validates the config; none of them proves the config is the one you backed up, so compare it with your own copy.

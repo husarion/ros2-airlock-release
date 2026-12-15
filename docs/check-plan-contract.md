@@ -1,14 +1,15 @@
 # The check plan contract
 
-`ros2 airlock check <file> --plan --format json` prints what a configuration file will do as one JSON document: whether the file is valid, and for every entry its class, the reason for it, its bandwidth cap and its real-time policy. A configuration tool (Cockpit's pre-apply view, a CI job) reads it instead of parsing the text form. It is a versioned contract since 1.26.0, check plan schema 1, with the shape in `schema/check_plan.schema.json`.
+`ros2 airlock check <file> --plan --format json` prints what a configuration file will do as one JSON document: whether the file is valid, and for every entry its class, the reason for it, its bandwidth cap and its real-time policy. A configuration tool (Cockpit's pre-apply view, a CI job) reads it instead of parsing the text form. It is a versioned contract since 1.26.0, with the shape in `schema/check_plan.schema.json`; since 1.33.0 it is check plan schema 2, the document of one half's file (config schema 12), and with `--peer <file>` of the pair (see [One half's file and the pair](#one-halfs-file-and-the-pair)).
 
 ```bash
-ros2 airlock check airlock.yaml --plan --format json      # the check and every entry
-ros2 airlock check airlock.yaml --format json             # the check alone, no entries
-ros2 airlock check airlock.yaml --world application --format json   # the check for the application half
+ros2 airlock check embedded.yaml --plan --format json                        # one half's file and every entry
+ros2 airlock check embedded.yaml --format json                               # the check alone, no entries
+ros2 airlock check embedded.yaml --peer application.yaml --plan --format json  # the pair: the lanes it will carry
+ros2 airlock check application.yaml --world application --format json        # on a Humble image: the check for that half
 ```
 
-`--world <world>` names the half the check is for. It matters on a Humble image only: there `api.actions` is refused (an error) in the named world's `api:` block, and every other world's block, or every block when no `--world` is given, is reported as the note `api.actions_humble`, because a Humble half refuses its own world's block when it starts while a Jazzy or Lyrical half of the other world serves its block. A `--world` that is no world of the file is an error.
+`--world <world>` must equal the file's `world.name`. It matters on a Humble image only: there `api.actions` is refused (an error) in the file's `api:` block when `--world` is given, and reported as the note `api.actions_humble` without it, so a file checked on another release's image than its half's still checks.
 
 The engine prints the document itself (`airlock_half --check --classes --format json -c <file>`), with the classifier the running halves use, so the values are the ones the status rows carry for the same file: `class`, `class_reason` and `cap_bytes_per_s` on the `tx` and `rx` rows of both halves, and `rt` on the destination half's `rx` rows (see the [status and health reference](status-and-health-reference.md)). A view made before applying a file and the view of the running pair agree. The one value only a running half can show is a live promotion (`class_reason: observed`), and the one `rt` value only a running half can earn is `refused`.
 
@@ -18,7 +19,7 @@ The document is the whole of stdout; the exit code is `airlock check`'s: `0` val
 
 ## An example
 
-The file of [bounded bulk lanes](bounded-bulk-lanes.md), planned; the notes are shortened and three of its eight entries are shown:
+The file of [bounded bulk lanes](bounded-bulk-lanes.md) as it was before config schema 12, planned by a 1.27.1 engine, document 1; the notes are shortened and three of its eight entries are shown. A 1.33.0 engine prints document 2, with the keys of the section "One half's file and the pair" below beside these:
 
 ```json
 {
@@ -153,12 +154,12 @@ The file of [bounded bulk lanes](bounded-bulk-lanes.md), planned; the notes are 
 
 | Key | Type | Meaning |
 | -- | -- | -- |
-| `schema` | integer | This contract's version, 1 (`airlock_half --constants` prints it as `check_plan_schema`). |
+| `schema` | integer | This contract's version, 2 since 1.33.0 (`airlock_half --constants` prints it as `check_plan_schema`). |
 | `engine_version` | string | The engine that judged the file. |
 | `config_schema` | integer | The one config schema this engine reads; a file at another one is refused, and `errors` names `ros2 airlock migrate`. |
 | `file` | string | The file as named on the command line. |
 | `verdict` | string | `ok`, `warnings` or `refused`, the exit code's three classes. |
-| `fragments` | array | The include directory's fragments by name, in reading order. |
+| `fragments` | array | The include directory's fragments in reading order, merged or skipped (1.33.0): `fragments[].name`, `fragments[].hash`, `fragments[].bytes`, `fragments[].state` and, for a skipped one, `fragments[].refused` with `fragments[].refused.reason` and `fragments[].refused.detail` (the loader's message). A file that does not load has an empty list. |
 | `errors` | array | What refuses the file, one finding each. |
 | `warnings` | array | The loader's and the check's warnings. |
 | `notes` | array | Informational findings: the standing set, each glob's cost, standing bulk lanes, a deliberate setting such as `recovery.exit_after_rebuilds` (a note since 1.31.0, a warning before). They never change the exit code. |
@@ -212,6 +213,7 @@ The file of [bounded bulk lanes](bounded-bulk-lanes.md), planned; the notes are 
 | `entries[].max_inflight` | integer | Services and actions: requests in flight. |
 | `entries[].pinned` | boolean | Services and actions: the channels open at advertise (a protected entry, or a timeout under 0.5 s); a glob's never do. |
 | `entries[].absolute` | boolean | Present, and `true`, only on an entry with `absolute: true` (1.30.0): `destination` is not under the direction's namespace. |
+| `entries[].tf_mode` | string | Present only on a `tf` record (1.33.0): `namespaced` or `merged`, the mode of its lane. |
 | `entries[].tf_filter` | object | Present only on a `tf` record of a direction that sets `tf.frames` or `tf.frame_max_hz` (1.30.0). |
 | `entries[].tf_filter.frames` | array | The listed frames (empty when the direction sets only the cap). |
 | `entries[].tf_filter.frame_max_hz` | number | The per-frame cap, 0 for none. |
@@ -240,7 +242,22 @@ The file of [bounded bulk lanes](bounded-bulk-lanes.md), planned; the notes are 
 | `action_targets[].lost_after_s` | number | A goal with no server, or absent from its status, this long is lost. |
 | `action_targets[].feedback_max_hz` | integer | `api.actions_feedback_max_hz` of the block. |
 | `action_targets[].max_goals` | integer | `api.max_goals` of the block. |
-| `worlds` | object | With `--plan` only (1.32.0): one object per world of the file, by its name, in the file's order, each with `world_protected`, the world's `protected` key (config schema 11; a world without the key reads `true`). |
+| `worlds` | object | With `--plan` only (1.32.0): one object per world, by its name, each with `world_protected`, that world's `protected` key (a world without the key reads `true`; from 1.33.0 the file's own world, and with `--peer` the peer's file's). |
+
+## One half's file and the pair
+
+Since 1.33.0 a file is one half's (config schema 12). These keys describe what the half of this file offers and accepts:
+
+| Key | Type | Meaning |
+| -- | -- | -- |
+| `world` | string | The file's `world.name`. |
+| `peer` | string | The file's `peer.name`. |
+| `config_epoch` | string | This half's epoch over the file and its fragments. |
+| `exports` | array | The file's `export` entries: `exports[].kind`, `exports[].name` (as the file writes it, a glob's pattern), `exports[].wire_name` (the name between the halves, empty for a glob), `exports[].local_name`, `exports[].type`, `exports[].glob` and `exports[].protected`. |
+| `imports` | array | The file's `import` entries, with the same keys: `imports[].kind`, `imports[].name`, `imports[].wire_name`, `imports[].local_name` (the name in this world, empty for a glob), `imports[].type`, `imports[].glob`, `imports[].protected`. |
+| `pair` | object | With `--peer <file>` only: `pair.file`, the peer's file; `pair.findings`, every pair finding (`pair.findings[].id`, `pair.findings[].severity`, `pair.findings[].remedy_code`, `pair.findings[].kind`, `pair.findings[].wire_name` and `pair.findings[].text`, the sentence of §1.5 naming both files); and `pair.lanes`, every lane the two files make (`pair.lanes[].kind`, `pair.lanes[].part`, `pair.lanes[].wire_name`, `pair.lanes[].type`, `pair.lanes[].exporter`, `pair.lanes[].importer`, `pair.lanes[].names` and `pair.lanes[].entries` by world, and `pair.lanes[].effective`, each term's value and the side that set it, as `pair.lanes[].effective.max_bytes` with `pair.lanes[].effective.max_bytes.value` and `pair.lanes[].effective.max_bytes.limited_by`, or `pair.lanes[].effective.class` with `pair.lanes[].effective.class.value` and `pair.lanes[].effective.class.limited_by`; a topic lane's rate is `pair.lanes[].effective.max_hz` in Hz (`pair.lanes[].effective.max_hz.value`, `pair.lanes[].effective.max_hz.limited_by`) and a service lane's timeout `pair.lanes[].effective.timeout_s` in seconds (`pair.lanes[].effective.timeout_s.value`, `pair.lanes[].effective.timeout_s.limited_by`), the units and names the status rows use). With `--peer-catalog <the peer image's type_catalog.json>` as well (row 56): `pair.lanes[].definition`, the lane's type against the peer's release (`same`, `converted` by a type rule, `needs_rule`, or `unknown`; a `needs_rule` lane is also a warning, so the verdict reads `warnings` and the exit is 3), and `pair.peer_catalog` with `pair.peer_catalog.path` and `pair.peer_catalog.release` (null when the catalog names none). |
+
+A pair finding of severity `error` exits `1`, a `warning` `3`; a note changes no exit code.
 
 ## The value lists
 
@@ -316,6 +333,14 @@ The verdict behind it:
 - null
 ```
 
+A tf record's mode (1.33.0; `/tf` and `/tf_static` have one lane a mode, and the text form ends each tf line with `tf: <mode>`):
+
+```yaml
+# check_plan: entries[].tf_mode
+- namespaced
+- merged
+```
+
 Where a watchable name comes from:
 
 ```yaml
@@ -328,4 +353,105 @@ Where a watchable name comes from:
 # check_plan: action_targets[].origin
 - wall
 - local
+```
+
+A fragment's state:
+
+```yaml
+# check_plan: fragments[].state
+- merged
+- skipped
+```
+
+Why a fragment was skipped:
+
+```yaml
+# check_plan: fragments[].refused.reason
+- parse
+- invalid
+- redeclares
+- merged
+- file
+- directory
+```
+
+An export entry's kind:
+
+```yaml
+# check_plan: exports[].kind
+- topic
+- service
+- action
+```
+
+An import entry's kind:
+
+```yaml
+# check_plan: imports[].kind
+- topic
+- service
+- action
+```
+
+A pair finding's severity:
+
+```yaml
+# check_plan: pair.findings[].severity
+- error
+- warning
+- note
+```
+
+A pair lane's kind:
+
+```yaml
+# check_plan: pair.lanes[].kind
+- topic
+- service
+- action
+- tf
+```
+
+Which side set a term's effective value:
+
+```yaml
+# check_plan: pair.lanes[].effective.max_bytes.limited_by
+- exporter
+- importer
+- both
+- none
+```
+
+```yaml
+# check_plan: pair.lanes[].effective.class.limited_by
+- exporter
+- importer
+- both
+- none
+```
+
+```yaml
+# check_plan: pair.lanes[].effective.max_hz.limited_by
+- exporter
+- importer
+- both
+- none
+```
+
+```yaml
+# check_plan: pair.lanes[].effective.timeout_s.limited_by
+- exporter
+- importer
+- both
+- none
+```
+
+A lane's type against the peer image's catalog (`--peer-catalog` only):
+
+```yaml
+# check_plan: pair.lanes[].definition
+- same
+- converted
+- needs_rule
+- unknown
 ```

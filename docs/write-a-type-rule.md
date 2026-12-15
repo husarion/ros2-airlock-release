@@ -17,13 +17,13 @@ FAIL [application] service /my_robot/dock: my_msgs/srv/Dock_Request is refused (
 The doctor has done the analysis: the Jazzy request carries `approach_speed`, the Humble one does not, and a request crossing from the fleet to the robot would lose it. Topics that only gained or lost a field convert without asking. A service does not, because a request that silently loses a parameter is worse than a service that is visibly missing, so the airlock asks you to acknowledge each such field once. Save the block as `type_map.d/dock.yaml` next to `airlock.yaml`, check it, and reload both halves:
 
 ```bash
-ros2 run ros2_airlock airlock check --rules -c airlock.yaml
+ros2 run ros2_airlock airlock check --rules -c application.yaml
 kill -HUP <pid of each airlock_half>          # or restart the containers
 ```
 
-The doctor now lists `/my_robot/dock` under the converted lanes, and calls from the fleet reach the robot with `approach_speed` dropped and the response converted back on the way out. Nothing else changed: the rule is a plain file, the config is untouched, and the halves kept running through the reload.
+The doctor now lists `/my_robot/dock` under the converted lanes, and calls from the fleet reach the robot with `approach_speed` dropped and the response converted back on the way out. Nothing else changed: the rule is a plain file, neither half's file is touched, and the halves kept running through the reload.
 
-Every lane refused for this reason can be written out at once, with `airlock rules init -c airlock.yaml`: it reads both halves' status files and writes `type_map.d/generated.yaml` with one block per refused lane, for you to review before reloading.
+Every lane refused for this reason can be written out at once, with `airlock rules init -c application.yaml`: it reads both halves' status files and writes `type_map.d/generated.yaml` with one block per refused lane, for you to review before reloading.
 
 ## What a rule can say
 
@@ -58,10 +58,10 @@ That is the whole language. There are no expressions, no scripts and no referenc
 ## Checking before reloading
 
 ```bash
-ros2 run ros2_airlock airlock check --rules -c airlock.yaml --peer-catalog peer_catalog.json
+ros2 run ros2_airlock airlock check --rules -c application.yaml --peer-catalog peer_catalog.json
 ```
 
-`check --rules` validates your `type_map.d/` against the config and this image's type catalog: unknown keys, a clause naming a field the type does not have, a `convert` whose types do not fit, and two files defining the same rule are all errors, with the file and line. Give it the other image's catalog (`docker cp <container>:/opt/ros2_airlock/share/ros2_airlock/type_catalog.json peer_catalog.json`) and it also resolves the peer's release names and checks each rule against both definitions; without it, a rule it cannot verify against the peer is a warning, exit code 3.
+`check --rules` validates your `type_map.d/` against the half's file and this image's type catalog: unknown keys, a clause naming a field the type does not have, a `convert` whose types do not fit, and two files defining the same rule are all errors, with the file and line. Give it the other image's catalog (`docker cp <container>:/opt/ros2_airlock/share/ros2_airlock/type_catalog.json peer_catalog.json`) and it also resolves the peer's release names and checks each rule against both definitions; without it, a rule it cannot verify against the peer is a warning, exit code 3.
 
 Two things a reload can refuse, both leaving the previous rule set running and the reason in the doctor's output:
 

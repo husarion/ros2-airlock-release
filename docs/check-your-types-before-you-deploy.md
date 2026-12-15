@@ -3,7 +3,7 @@
 Before a robot on one ROS 2 release meets a fleet on another, find out what will cross untouched, what will be converted, what needs a rule and what cannot be bridged at all, with nothing running on a robot. On a machine with Docker and the airlock installed:
 
 ```bash
-ros2 run ros2_airlock airlock drift husarion/ros2-airlock:1.32.0-jazzy husarion/ros2-airlock:1.32.0-humble -c airlock.yaml --markdown drift.md
+ros2 run ros2_airlock airlock drift husarion/ros2-airlock:1.33.0-jazzy husarion/ros2-airlock:1.33.0-humble -c embedded.yaml --markdown drift.md
 ```
 
 It pulls every message, service and action definition out of both images, converts sample messages of every type that differs in both directions, checks each result on the destination image with that release's own generated code, and writes one report. The first line is the verdict:
@@ -35,7 +35,7 @@ The exit code is 0 on PASS, so a deploy pipeline can gate on it. The rest of the
 
 **Semantic drift.** Types whose layout is identical but whose constants or defaults changed between the releases, which the hash cannot see. These cross as `same`, so the report points them out for you to judge: `NavSatStatus`, for instance, defaults its `status` to a new `STATUS_UNKNOWN` on Jazzy where Humble meant `FIX`. A type here fails the verdict until you list it in an allowlist file (`--allowlist my_allowlist.yaml`, a YAML with a `semantic_drift:` list of type names) to record that you looked.
 
-**Your config, both ways.** With `-c airlock.yaml` the report ends with every lane of your config planned twice, once with the robot on each image, and the roll-up: how many are the same, converted, refused, or name a type missing on one image, and the worst-case memory the converting half needs. Entries without a `type:` (glob entries, or ones left to discovery) are not planned unless you tell the tool their types: `--types types.yaml`, a map from topic name to type.
+**Your pair, both ways.** With `-c embedded.yaml` (the other half's file beside it) the report ends with every lane of your config planned twice, once with the robot on each image, and the roll-up: how many are the same, converted, refused, or name a type missing on one image, and the worst-case memory the converting half needs. Entries without a `type:` (glob entries, or ones left to discovery) are not planned unless you tell the tool their types: `--types types.yaml`, a map from topic name to type.
 
 **Failures.** Empty on a PASS.
 
@@ -46,9 +46,9 @@ The airlock's generic publishers and clients load a type's support library when 
 A type is a different thing on each release, so build one overlay per release you deploy and run the drift report on the pair of overlays:
 
 ```bash
-docker build -f Dockerfile.ugv --build-arg BASE=husarion/ros2-airlock:1.32.0-jazzy -t my-airlock:jazzy .
-docker build -f Dockerfile.ugv --build-arg BASE=husarion/ros2-airlock:1.32.0-humble -t my-airlock:humble .
-ros2 run ros2_airlock airlock drift my-airlock:jazzy my-airlock:humble -c airlock.yaml --markdown drift.md
+docker build -f Dockerfile.ugv --build-arg BASE=husarion/ros2-airlock:1.33.0-jazzy -t my-airlock:jazzy .
+docker build -f Dockerfile.ugv --build-arg BASE=husarion/ros2-airlock:1.33.0-humble -t my-airlock:humble .
+ros2 run ros2_airlock airlock drift my-airlock:jazzy my-airlock:humble -c embedded.yaml --markdown drift.md
 ```
 
 The report now includes your packages. A type present in one overlay and absent from the other is listed as existing only on one image, and the doctor on a live pair will say `not installed in the fleet image` rather than treat it as drift.
